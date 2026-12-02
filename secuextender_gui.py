@@ -199,6 +199,11 @@ class App:
         self.forget_link.bind("<Button-1>", lambda e: self.state == "idle" and self.saved and self.forget(self.saved))
         if KEYRING:
             keep.grid(row=3, column=1, sticky="ew", pady=(px(3), 0))
+        else:  # say why there is no box
+            ttk.Label(card, style="PanelMuted.TLabel",
+                      text="Run this window as your user to remember the password." if os.geteuid() == 0 else
+                      "Install secret-tool (libsecret-tools) to remember the password.").grid(
+                row=3, column=1, sticky="w", pady=(px(3), 0))
         actions = ttk.Frame(card, style="Panel.TFrame")
         actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
         ttk.Label(actions, text="Server is host:port, the port defaults to 443.",

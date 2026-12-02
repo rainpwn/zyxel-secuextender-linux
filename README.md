@@ -80,7 +80,7 @@ Servers that connect successfully are saved, with the username, in `~/SecuExtend
 </SecuExtender>
 ```
 
-The password is never written there. If `secret-tool` is installed, a **Remember password in the keyring** box appears under the password field. When it is checked, the password is saved in your desktop keyring (GNOME Keyring or another Secret Service provider) once the connection succeeds. There is one entry per server, port and username, and the password is filled in the next time you choose that server. A password that fails to log in is not saved. **Forget saved password** removes it at once; unchecking the box removes it at the next successful connection. Without `secret-tool` the window works as before and no password is saved.
+The password is never written there. If `secret-tool` is installed, a **Remember password in the keyring** box appears under the password field. When it is checked, the password is saved in your desktop keyring (GNOME Keyring or another Secret Service provider) once the connection succeeds. There is one entry per server, port and username, and the password is filled in the next time you choose that server. A password that fails to log in is not saved. **Forget saved password** removes it at once; unchecking the box removes it at the next successful connection. Without `secret-tool`, a note in place of the box tells you to install it, and no password is saved.
 
 ## Status
 
