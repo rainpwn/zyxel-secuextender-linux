@@ -99,6 +99,18 @@ If it works or fails on another model, please [open an issue](https://github.com
 
 ## Install
 
+### Debian and Ubuntu
+
+Download the `.deb` from the [latest release](https://github.com/rainpwn/zyxel-secuextender-linux/releases/latest) and install it with apt, which also installs the dependencies:
+
+```
+sudo apt install ./zyxel-secuextender-linux_*_all.deb
+```
+
+It adds the `zyxel-sslvpn` and `secuextender-gui` commands and a SecuExtender for Linux entry in the applications menu. To build the package from a clone, run `./build-deb.sh` (it needs `dpkg-deb`).
+
+### Other distributions
+
 ```
 curl -O https://raw.githubusercontent.com/rainpwn/zyxel-secuextender-linux/main/zyxel_sslvpn.py
 chmod +x zyxel_sslvpn.py
