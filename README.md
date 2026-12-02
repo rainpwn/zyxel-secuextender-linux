@@ -4,17 +4,11 @@
 
 [![Buy me a coffee](https://img.shields.io/badge/buy_me_a_coffee-1a1d21?style=for-the-badge&labelColor=08090a&logo=buymeacoffee&logoColor=9FEF00)](https://buymeacoffee.com/rainpwn)
 
-An SSL VPN client for Zyxel firewalls (USG FLEX, ATP and VPN series running ZLD) that runs on Linux. It speaks the same protocol as Zyxel SecuExtender.
+An SSL VPN client for Zyxel firewalls (USG FLEX, ATP and VPN series running ZLD) that runs on Linux. It speaks the same protocol as Zyxel SecuExtender. `zyxel_sslvpn.py` is a single Python file with no dependencies outside the standard library; `secuextender_gui.py` adds a graphical interface on top of it.
 
 Write-up: [Zyxel ZON and SecuExtender, now on Linux](https://rainpwn.blog/blog/zyxel-tools-on-linux/)
 
 Tested on an ATP700. See [Status](#status) for details, and [report your firewall](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) if it is not listed.
-
-## Why this exists
-
-I work from a Linux workstation, and I manage client networks protected by Zyxel firewalls. Their SSL VPN needs SecuExtender, and SecuExtender has no Linux version. I found no open-source client either, so I reverse engineered SecuExtender and wrote one.
-
-`zyxel_sslvpn.py` is a single Python file with no dependencies outside the standard library. `secuextender_gui.py` adds a graphical interface on top of it.
 
 ## Usage
 
@@ -34,7 +28,7 @@ tunnel: ip 10.99.0.2 peer 10.99.0.1 dns ['10.99.0.53'] routes [('192.168.10.0', 
 connected on zyvpn0, Ctrl+C to disconnect
 ```
 
-Zyxel firewalls use self-signed certificates, so the client pins the certificate by its SHA-256 fingerprint instead of trusting a CA. Run it once with any value to print the fingerprint, check it, then pass it with `--pin`. `--insecure` skips the check and is meant for testing only.
+Zyxel firewalls use self-signed certificates, so the client checks the certificate's SHA-256 fingerprint. Run it once with any value to print the fingerprint, check it, then pass it with `--pin`.
 
 The client:
 
@@ -80,7 +74,7 @@ Servers that connect successfully are saved, with the username, in `~/SecuExtend
 </SecuExtender>
 ```
 
-The password is never written there. If `secret-tool` is installed, a **Remember password in the keyring** box appears under the password field. When it is checked, the password is saved in your desktop keyring (GNOME Keyring or another Secret Service provider) once the connection succeeds. There is one entry per server, port and username, and the password is filled in the next time you choose that server. A password that fails to log in is not saved. **Forget saved password** removes it at once; unchecking the box removes it at the next successful connection. Without `secret-tool`, a note in place of the box tells you to install it, and no password is saved.
+To remember the password, check **Remember password in the keyring** under the password field (it needs `secret-tool`). After the connection succeeds, the password goes into your desktop keyring (GNOME Keyring or another Secret Service provider), one entry per server, port and username, and fills the field the next time you choose that server. **Forget saved password** removes it.
 
 ## Status
 
@@ -90,8 +84,8 @@ The password is never written there. If `secret-tool` is installed, a **Remember
 | Routes and DNS pushed by the firewall | Applied as received; depends on the firewall's SSL VPN settings |
 | IPv6 inside the tunnel | Not supported: the firewall pushes IPv4 settings only |
 | Two-factor authentication, client certificates | Not implemented |
-| `secuextender_gui.py` | New in 0.2.0. Tested on Linux |
-| Remembering passwords in the GUI | New in 0.3.0. Tested on Ubuntu 24.04 with GNOME Keyring |
+| `secuextender_gui.py` | Tested on Linux |
+| Remembering passwords in the GUI | Tested on Ubuntu 24.04 with GNOME Keyring |
 
 If it works or fails on another model, please [open an issue](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) with the model, the firmware version and the output of `-v` with addresses redacted.
 
@@ -125,9 +119,9 @@ chmod +x secuextender_gui.py
 
 ## Legal
 
-This is an independent project. It is not affiliated with, endorsed by or supported by Zyxel. Zyxel and SecuExtender are trademarks of their respective owners.
+This project is not affiliated with Zyxel. Zyxel and SecuExtender are trademarks of their respective owners.
 
-The protocol was recovered by decompiling SecuExtender for the sole purpose of interoperability with Linux, which Article 6 of EU Directive 2009/24/EC allows when the information is not otherwise available. This note is not legal advice. Use the software at your own risk.
+The protocol was recovered by decompiling SecuExtender for interoperability with Linux, which Article 6 of EU Directive 2009/24/EC allows when the information is not otherwise available.
 
 ## Support
 
