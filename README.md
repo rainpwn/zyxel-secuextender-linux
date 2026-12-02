@@ -80,7 +80,7 @@ Servers that connect successfully are saved, with the username, in `~/SecuExtend
 </SecuExtender>
 ```
 
-The password is never saved.
+The password is never written there. If `secret-tool` is installed, a **Remember password in the keyring** box appears under the password field. When it is checked, the password is saved in your desktop keyring (GNOME Keyring or another Secret Service provider) once the connection succeeds. There is one entry per server, port and username, and the password is filled in the next time you choose that server. A password that fails to log in is not saved. **Forget saved password** removes it at once; unchecking the box removes it at the next successful connection. Without `secret-tool` the window works as before and no password is saved.
 
 ## Status
 
@@ -91,6 +91,7 @@ The password is never saved.
 | IPv6 inside the tunnel | Not supported: the firewall pushes IPv4 settings only |
 | Two-factor authentication, client certificates | Not implemented |
 | `secuextender_gui.py` | New in 0.2.0. Tested on Linux |
+| Remembering passwords in the GUI | New in 0.3.0. Tested on Ubuntu 24.04 with GNOME Keyring |
 
 If it works or fails on another model, please [open an issue](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) with the model, the firmware version and the output of `-v` with addresses redacted.
 
@@ -100,6 +101,7 @@ If it works or fails on another model, please [open an issue](https://github.com
 - Root, to create the interface and the routes
 - `iproute2`, and `resolvectl` (systemd-resolved) if you want the pushed DNS servers applied
 - For the GUI: Tk for Python (`python3-tk` on Debian and Ubuntu) and `pkexec` (polkit)
+- To remember passwords in the GUI (optional): `secret-tool` (`libsecret-tools` on Debian and Ubuntu, `libsecret` on Fedora) and a keyring such as GNOME Keyring
 
 ## Install
 

@@ -4,10 +4,12 @@ as root through pkexec, so the system asks for your password at every connection
 
   ./secuextender_gui.py
 
-Servers that connect successfully are saved, with the username, in ~/SecuExtender.xml.
-Needs Tkinter (Debian/Ubuntu: python3-tk, Fedora: python3-tkinter) and pkexec (polkit).
+Servers that connect successfully are saved, with the username, in ~/SecuExtender.xml. Passwords are saved
+only if you ask, in the desktop keyring (Secret Service), never in that file.
+Needs Tkinter (Debian/Ubuntu: python3-tk, Fedora: python3-tkinter) and pkexec (polkit). Remembering passwords
+also needs secret-tool (Debian/Ubuntu: libsecret-tools, Fedora: libsecret) and a keyring such as gnome-keyring.
 """
-import hashlib, json, os, queue, re, subprocess, sys, threading, urllib.request, webbrowser
+import hashlib, json, os, queue, re, shutil, subprocess, sys, threading, urllib.request, webbrowser
 import tkinter as tk
 import xml.etree.ElementTree as ET
 from tkinter import font, ttk
@@ -22,6 +24,7 @@ CONFIG = os.path.expanduser("~/SecuExtender.xml")
 CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zyxel_sslvpn.py")
 REPO = "https://github.com/rainpwn/zyxel-secuextender-linux"
 COFFEE = "https://buymeacoffee.com/rainpwn"
+KEYRING = shutil.which("secret-tool") if os.geteuid() else None  # as root it would not be the user's keyring
 C = dict(bg="#f3f4f6", surface="#ffffff", line="#d8dce2", ink="#1d2329", muted="#5b6672", off="#a3acb6",
          accent="#1565c0", accent_hover="#0f4f99", accent_off="#a7bfe0", select="#dce8f8", hover="#eceff3",
          press="#e1e5ea", danger="#b42318", danger_hover="#fbeae8", ok="#1a7f37")
@@ -45,6 +48,25 @@ def save_servers(servers):
 def split_server(server):
     host, sep, port = server.rpartition(":")
     return (host, int(port)) if sep and port.isdigit() else (server, 443)
+
+
+def secret(action, key, password=""):
+    """lookup, store or clear the password saved in the desktop keyring for key = (host, port, user), through
+    secret-tool. The password travels only on its stdin and stdout. Returns (ok, password or error message)."""
+    host, port, user = key
+    cmd = [KEYRING, action, "--",  # "--": a host or username starting with "-" is not an option
+           "service", "zyxel-secuextender-linux", "host", host, "port", str(port), "username", user]
+    if action == "store":
+        cmd[2:2] = ["--label", f"{NAME}: {user}@{host}:{port}"]
+    try:  # the timeout leaves time to answer the keyring's unlock prompt
+        r = subprocess.run(cmd, input=password, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    except ValueError:  # the locale cannot encode the password; the exception's text would quote it
+        return False, "the password cannot be encoded in the system locale"
+    if r.returncode == 0 or action != "store" and not r.stderr:  # exit 1 and no message: nothing was there
+        return True, r.stdout
+    return False, r.stderr.strip() or "secret-tool failed"
 
 
 def fingerprint(host, port):
@@ -86,6 +108,11 @@ def theme(root, px):
     s.configure("Link.TLabel", foreground=C["accent"], font=link)
     s.configure("PanelLink.TLabel", background=C["surface"], foreground=C["accent"], font=link)
     s.configure("TSeparator", background=C["line"])
+    s.configure("Panel.TCheckbutton", background=C["surface"], indicatorsize=px(12), indicatorbackground=C["surface"],
+                indicatorforeground=C["accent"], upperbordercolor=C["off"], lowerbordercolor=C["off"])
+    s.map("Panel.TCheckbutton", background=[("disabled", C["surface"]), ("active", C["surface"])],
+          foreground=[("disabled", C["muted"])], indicatorbackground=[("pressed", C["press"]), ("disabled", C["bg"])],
+          upperbordercolor=[("active", C["accent"])], lowerbordercolor=[("active", C["accent"])])
 
     for name, bg, fg, hover, press, off_bg, off_fg in [
             ("TButton", C["surface"], C["ink"], C["hover"], C["press"], C["surface"], C["off"]),
@@ -148,16 +175,32 @@ class App:
         card.pack(fill="x")
         card.columnconfigure(1, weight=1)
         self.server, self.user, self.password = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.remember = tk.BooleanVar()
+        self.looked = self.saved = None  # (host, port, user) last looked up in the keyring; the same once found there
+        self.filled = False  # the password field holds the saved password
         self.combo = ttk.Combobox(card, textvariable=self.server, values=[h for h, _ in self.servers])
-        self.combo.bind("<<ComboboxSelected>>", lambda e: self.user.set(dict(self.servers)[self.server.get()]))
+        self.combo.bind("<<ComboboxSelected>>",
+                        lambda e: (self.user.set(dict(self.servers)[self.server.get()]), self.lookup()))
         self.fields = [self.combo, ttk.Entry(card, textvariable=self.user),
                        ttk.Entry(card, textvariable=self.password, show="•")]
         for row, (label, w) in enumerate(zip(["Server", "Username", "Password"], self.fields)):
             ttk.Label(card, text=label, style="PanelMuted.TLabel").grid(row=row, column=0, sticky="w",
                                                                         padx=(0, px(12)), pady=px(3))
             w.grid(row=row, column=1, sticky="ew", pady=px(3))
+        for w in self.fields[:2]:
+            w.bind("<FocusOut>", lambda e: self.lookup())
+        for v in (self.server, self.user):
+            v.trace_add("write", lambda *a: self.changed())
+        keep = ttk.Frame(card, style="Panel.TFrame")
+        self.keep_box = ttk.Checkbutton(keep, text="Remember password in the keyring", variable=self.remember,
+                                        style="Panel.TCheckbutton")
+        self.keep_box.pack(side="left")
+        self.forget_link = ttk.Label(keep, text="Forget saved password", style="PanelLink.TLabel", cursor="hand2")
+        self.forget_link.bind("<Button-1>", lambda e: self.state == "idle" and self.saved and self.forget(self.saved))
+        if KEYRING:
+            keep.grid(row=3, column=1, sticky="ew", pady=(px(3), 0))
         actions = ttk.Frame(card, style="Panel.TFrame")
-        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
+        actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
         ttk.Label(actions, text="Server is host:port, the port defaults to 443.",
                   style="PanelMuted.TLabel").pack(side="left")
         self.icons = {k: self.icon(k) for k in ("connect", "disconnect")}
@@ -183,6 +226,7 @@ class App:
             self.server.set(self.servers[0][0])
             self.user.set(self.servers[0][1])
         self.set_state("idle", "Not connected")
+        self.lookup()
         self.write("Choose a server, enter your password and press Connect. "
                    "The client output appears here.\n", "muted")
         root.bind("<Return>", lambda e: self.state == "idle" and self.toggle())
@@ -217,8 +261,9 @@ class App:
     def set_state(self, state, msg, style="Muted.TLabel"):
         """idle: form editable, Connect. busy: everything locked, spinner. connected: Disconnect."""
         self.state = state
-        for w in self.fields:
+        for w in self.fields + [self.keep_box]:
             w.state(["!disabled"] if state == "idle" else ["disabled"])
+        self.show_forget()
         key, text, bstyle = (("disconnect", "Disconnect", "Danger.TButton") if state == "connected" or self.stopping
                              else ("connect", "Connect", "Accent.TButton"))
         on, off = self.icons[key]
@@ -316,6 +361,11 @@ class App:
             save_servers(self.servers)
         except OSError as e:
             self.write(f"Cannot save {CONFIG}: {e}\n")
+        key = split_server(server) + (user,)
+        if KEYRING and self.remember.get():  # only now: a password that failed to log in is never saved
+            self.keyring("store", key, lambda ok, err: self.kept(key, ok, err), self.password.get())
+        elif KEYRING and self.saved == key:  # the box was unchecked
+            self.forget(key)
         self.root.title(f"Connected to {server} - {NAME}")  # what the taskbar shows while minimized
 
     def stop(self):
@@ -345,6 +395,82 @@ class App:
         else:
             self.closing = True
             self.stop()
+
+    # ---- keyring ----
+
+    def key(self):
+        return split_server(self.server.get().strip()) + (self.user.get().strip(),)
+
+    def keyring(self, action, key, done, password=""):
+        """secret() in a worker thread, since a locked keyring makes secret-tool wait for its unlock prompt."""
+        def work():
+            ok, out = secret(action, key, password)
+            self.events.put(lambda: done(ok, out))
+        threading.Thread(target=work, daemon=True).start()
+
+    def changed(self):
+        """Server or username edited: what the keyring said was about the previous ones."""
+        if self.looked and self.key() != self.looked:
+            if self.filled:  # the password saved for another server or username: never send it here
+                self.password.set("")
+            if self.saved:  # the box showed what the keyring held; a box the user ticked stays ticked
+                self.remember.set(False)
+            self.looked = self.saved = None
+            self.filled = False
+            self.show_forget()
+
+    def lookup(self):
+        """Ask the keyring for the password saved for the server and username shown."""
+        key = self.key()
+        if KEYRING and self.state == "idle" and key[0] and key[2] and key != self.looked:
+            self.looked = key
+            self.keyring("lookup", key, lambda ok, pw: self.found(key, ok, pw))
+
+    def found(self, key, ok, pw):
+        if key != self.looked:  # the fields changed meanwhile
+            return
+        if self.state != "idle":  # Connect was pressed meanwhile: leave that connection alone, look again later
+            self.looked = None
+            return
+        if not ok or not pw:  # nothing saved, or no keyring
+            return
+        self.saved = key
+        self.remember.set(True)
+        if not self.password.get():
+            self.password.set(pw)
+            self.filled = True
+        self.show_forget()
+
+    def kept(self, key, ok, err):
+        if not ok:
+            self.write(f"Cannot save the password in the keyring: {err}\n")
+            return
+        if key == self.key():
+            self.looked = self.saved = key
+            self.filled = True
+            self.show_forget()
+        self.write("Password saved in the keyring.\n", "muted")
+
+    def forget(self, key):
+        def done(ok, err):
+            if not ok:
+                self.write(f"Cannot remove the password from the keyring: {err}\n")
+                return
+            if key == self.saved:
+                if self.filled and self.state == "idle":  # otherwise filled stays set, so changed() still clears it
+                    self.password.set("")
+                    self.filled = False
+                self.saved = None
+                self.remember.set(False)
+                self.show_forget()
+            self.write("Password removed from the keyring.\n", "muted")
+        self.keyring("clear", key, done)
+
+    def show_forget(self):
+        if self.saved and self.state == "idle":
+            self.forget_link.pack(side="right")
+        else:
+            self.forget_link.pack_forget()
 
     # ---- updates ----
 
