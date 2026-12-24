@@ -10,7 +10,7 @@ import argparse, getpass, hashlib, ipaddress, json, os, re, select, shutil, sign
 import sys, threading, time, fcntl
 from urllib.parse import quote
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 PROXY_PORT = 10444      # hard-coded in SecuExtender (SetConnCTX)
 MTU = 1370              # MTU of the SecuExtender TAP adapter
