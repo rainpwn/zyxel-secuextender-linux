@@ -38,11 +38,18 @@ def load_servers():
     return [(s.findtext("host", "").strip(), s.findtext("user", "").strip()) for s in root.iter("server")]
 
 
-def save_servers(servers):
+def load_reconnect():
+    try:
+        return ET.parse(CONFIG).getroot().get("reconnect") == "yes"
+    except (OSError, ET.ParseError):
+        return False
+
+
+def save_servers(servers, reconnect):
     body = "".join(f"  <server>\n    <host>{escape(h)}</host>\n    <user>{escape(u)}</user>\n  </server>\n"
                    for h, u in servers)
     with open(CONFIG, "w", encoding="utf-8") as f:
-        f.write(f'<?xml version="1.0" standalone="yes"?>\n<SecuExtender>\n{body}</SecuExtender>\n')
+        f.write(f'<?xml version="1.0" standalone="yes"?>\n<SecuExtender{' reconnect="yes"' if reconnect else ''}>\n{body}</SecuExtender>\n')
 
 
 def split_server(server):
@@ -204,8 +211,12 @@ class App:
                       text="Run this window as your user to remember the password." if os.geteuid() == 0 else
                       "Install secret-tool (libsecret-tools) to remember the password.").grid(
                 row=3, column=1, sticky="w", pady=(px(3), 0))
+        self.reconnect = tk.BooleanVar(value=load_reconnect())
+        self.reconnect_box = ttk.Checkbutton(card, text="Reconnect when the tunnel drops", variable=self.reconnect,
+                                             style="Panel.TCheckbutton")
+        self.reconnect_box.grid(row=4, column=1, sticky="w", pady=(px(3), 0))
         actions = ttk.Frame(card, style="Panel.TFrame")
-        actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
+        actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
         ttk.Label(actions, text="Server is host:port, the port defaults to 443.",
                   style="PanelMuted.TLabel").pack(side="left")
         self.icons = {k: self.icon(k) for k in ("connect", "disconnect")}
@@ -266,7 +277,7 @@ class App:
     def set_state(self, state, msg, style="Muted.TLabel"):
         """idle: form editable, Connect. busy: everything locked, spinner. connected: Disconnect."""
         self.state = state
-        for w in self.fields + [self.keep_box]:
+        for w in self.fields + [self.keep_box, self.reconnect_box]:
             w.state(["!disabled"] if state == "idle" else ["disabled"])
         self.show_forget()
         key, text, bstyle = (("disconnect", "Disconnect", "Danger.TButton") if state == "connected" or self.stopping
@@ -328,6 +339,8 @@ class App:
             return
         host, port = split_server(server)
         cmd = [sys.executable, "-u", CLIENT, host, str(port), user, "--pin", fp, "--password-stdin"]
+        if self.reconnect.get():
+            cmd.append("--reconnect")
         if os.geteuid():
             cmd.insert(0, "pkexec")
             self.write("Waiting for authorization: the client needs root for the tun interface and the routes.\n",
@@ -354,16 +367,23 @@ class App:
                 ip = m.group(1)
             if m := re.match(r"connected on (\S+?),", line):
                 self.events.put(lambda dev=m.group(1), ip=ip: self.connected(server, user, f"{dev}  ·  {ip}"))
+            if line.startswith("reconnecting in"):
+                self.events.put(lambda: self.reconnecting(server))
         code = proc.wait()
         self.events.put(lambda: self.finished(code))
 
     def connected(self, server, user, detail):
-        self.online = True
+        if self.stopping:
+            return
+        again, self.online = self.online, True
         self.set_state("connected", f"●  Connected to {server}  ·  {detail}", "Online.TLabel")
+        self.root.title(f"Connected to {server} - {NAME}")  # what the taskbar shows while minimized
+        if again:  # reconnected: the server and the password are saved already
+            return
         self.servers = [(server, user)] + [s for s in self.servers if s[0] != server]
         self.combo["values"] = [h for h, _ in self.servers]
         try:
-            save_servers(self.servers)
+            save_servers(self.servers, self.reconnect.get())
         except OSError as e:
             self.write(f"Cannot save {CONFIG}: {e}\n")
         key = split_server(server) + (user,)
@@ -371,7 +391,11 @@ class App:
             self.keyring("store", key, lambda ok, err: self.kept(key, ok, err), self.password.get())
         elif KEYRING and self.saved == key:  # the box was unchecked
             self.forget(key)
-        self.root.title(f"Connected to {server} - {NAME}")  # what the taskbar shows while minimized
+
+    def reconnecting(self, server):
+        if not self.stopping:
+            self.set_state("connected", f"Connection lost, reconnecting to {server}...", "Error.TLabel")
+            self.root.title(f"Reconnecting to {server} - {NAME}")
 
     def stop(self):
         if not self.stopping:

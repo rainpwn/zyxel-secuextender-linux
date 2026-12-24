@@ -23,7 +23,7 @@ login ok
 tunnel: ip 10.99.0.2 peer 10.99.0.1 dns ['10.99.0.53'] routes [('192.168.10.0', '255.255.255.0')]
 + ip link set zyvpn0 mtu 1370 up
 + ip addr add 10.99.0.2 peer 10.99.0.1 dev zyvpn0
-+ ip route replace 192.168.10.0/255.255.255.0 dev zyvpn0
++ ip route add 192.168.10.0/255.255.255.0 dev zyvpn0
 + resolvectl dns zyvpn0 10.99.0.53
 connected on zyvpn0, Ctrl+C to disconnect
 ```
@@ -33,6 +33,7 @@ Zyxel firewalls use self-signed certificates, so the client checks the certifica
 The client:
 
 - logs in and creates a `tun` interface with the address, routes and DNS servers the firewall pushes,
+- warns when a pushed route overlaps a network this computer already reaches, such as a home LAN or a Docker bridge with the same addresses, and says which of the two the shared addresses will use,
 - logs out when you press Ctrl+C or when it receives SIGTERM (so it works under systemd),
 - removes the interface, its routes and its DNS settings when it exits.
 
@@ -42,10 +43,14 @@ The client:
 | `--insecure` | Do not check the certificate |
 | `--dev NAME` | Name of the tun interface (default `zyvpn0`) |
 | `--no-dns` | Ignore the DNS servers pushed by the firewall |
+| `--mtu N` | MTU of the tun interface (default 1370) |
+| `--reconnect` | Log in again when the tunnel drops, waiting 5 to 60 seconds between attempts |
 | `--password-stdin` | Read the password from the first line of stdin, disconnect when stdin is closed |
 | `-v` | Print the configuration XML and the first packet received |
 
 The password is read from the terminal, or from `ZYXEL_VPN_PASSWORD` for scripts.
+
+With `--reconnect` the client retries after network errors and after the firewall closes the tunnel. It stops if the first connection fails, if the firewall refuses the login or if the certificate changes. A tunnel whose network went away is detected within about 90 seconds.
 
 ## Graphical interface
 
@@ -75,6 +80,8 @@ Servers that connect successfully are saved, with the username, in `~/SecuExtend
 ```
 
 To remember the password, check **Remember password in the keyring** under the password field (it needs `secret-tool`). After the connection succeeds, the password goes into your desktop keyring (GNOME Keyring or another Secret Service provider), one entry per server, port and username, and fills the field the next time you choose that server. **Forget saved password** removes it.
+
+Check **Reconnect when the tunnel drops** to start the client with `--reconnect`. The choice is saved as `reconnect="yes"` on the `<SecuExtender>` element of that file.
 
 ## Status
 

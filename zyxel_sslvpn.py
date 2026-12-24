@@ -6,7 +6,8 @@ speaking the same protocol as Zyxel SecuExtender 4.x.
 
 The protocol is documented in PROTOCOL.md.
 """
-import argparse, getpass, hashlib, os, re, select, shutil, signal, socket, ssl, struct, subprocess, sys, threading, fcntl
+import argparse, getpass, hashlib, ipaddress, json, os, re, select, shutil, signal, socket, ssl, struct, subprocess
+import sys, threading, time, fcntl
 from urllib.parse import quote
 
 __version__ = "0.3.0"
@@ -48,6 +49,8 @@ def login(a, password):
         s.sendall(req.encode())
         resp = recv_until(s, b"\r\n\r\n").decode("latin1")
     m = re.search(r"Set-Cookie: authtok=([^;\r\n]*);", resp, re.I)
+    if not m and re.match(r"HTTP/\S+ 5", resp):  # the firewall is starting up: not a refused password
+        raise ConnectionError("login not available: " + resp.split("\r\n")[0])
     if not m:
         sys.exit("Login failed, no authtok cookie. Response headers:\n" + resp.split("\r\n\r\n")[0])
     return m.group(1)
@@ -59,11 +62,8 @@ def logout(a, tok):
     req = (f"POST /setuser.cgi HTTP/1.1\r\nHost: {hp}\r\nReferer: https://{hp}\r\nCookie: authtok={tok};\r\n"
            f"Content-Type: application/x-www-form-urlencoded\r\nConnection: Keep-Alive\r\n"
            f"Content-Length: {len(body)}\r\n\r\n{body}")
-    try:
-        with tls_connect(a) as s:
-            s.sendall(req.encode())
-    except OSError as e:
-        print("logout not sent:", e, file=sys.stderr)
+    with tls_connect(a) as s:
+        s.sendall(req.encode())
 
 
 def negotiate(a, tok):
@@ -74,13 +74,13 @@ def negotiate(a, tok):
     head, _, rest = recv_until(s, b"\r\n\r\n").partition(b"\r\n\r\n")
     if not head.startswith(b"HTTP/1.0 200 Connection Established"):
         hint = " (the firewall's SSL VPN daemon is down; Zyxel's client suggests a reboot)" if b"502" in head else ""
-        sys.exit(f"CONNECT refused{hint}: {head[:200]!r}")
+        raise ConnectionError(f"CONNECT refused{hint}: {head[:200]!r}")
     s.sendall(f"GET /NetExtInit {tok}".encode())
     buf = rest
     while b"</configuration>" not in buf:
         d = s.recv(4096)
         if not d:
-            sys.exit(f"incomplete configuration: {buf[:300]!r}")
+            raise ConnectionError(f"incomplete configuration: {buf[:300]!r}")
         buf += d
     xml, _, extra = buf.partition(b"</configuration>")
     xml = xml.decode("latin1") + "</configuration>"
@@ -107,20 +107,60 @@ def sh(*cmd, check=True):
     return subprocess.run(cmd, check=check)
 
 
-def setup_tun(name, cfg, no_dns):
+def ip_json(*args):
+    r = subprocess.run(("ip", "-j") + args, capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout or "[]")
+    except ValueError:
+        return []
+
+
+def overlaps(areas, routes, dev):
+    """Warnings for the pushed routes that overlap a route of another interface (routes: `ip -j -4 route show`)."""
+    out = []
+    for net, mask in areas:
+        for r in routes:
+            try:
+                a = ipaddress.ip_network(f"{net}/{mask}", strict=False)
+                b = ipaddress.ip_network(r.get("dst", ""), strict=False)
+            except ValueError:  # "default", or an area the firewall got wrong
+                continue
+            if r.get("dev") in (None, dev) or not a.prefixlen or not a.overlaps(b):
+                continue
+            # the longer prefix wins; on a tie ours is added only if the other one has a metric
+            ours = a.prefixlen > b.prefixlen or a.prefixlen == b.prefixlen and r.get("metric", 0) > 0
+            out.append(f"warning: route {a} from the firewall overlaps {b} on {r['dev']}: "
+                       f"the addresses they share go through {'the tunnel' if ours else r['dev']}")
+    return out
+
+
+def setup_tun(name, cfg, no_dns, mtu, firewall):
     fd = os.open("/dev/net/tun", os.O_RDWR)
     ifr = fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH", name.encode(), IFF_TUN | IFF_NO_PI))
     name = ifr[:16].rstrip(b"\0").decode()
-    sh("ip", "link", "set", name, "mtu", str(MTU), "up")
+    sh("ip", "link", "set", name, "mtu", str(mtu), "up")
     sh("ip", "addr", "add", cfg["ip"], "peer", cfg["peer"], "dev", name)
-    for net, mask in cfg["areas"]:
-        sh("ip", "route", "replace", f"{net}/{mask}", "dev", name)
+    for w in overlaps(cfg["areas"], ip_json("-4", "route", "show"), name):
+        print(w, file=sys.stderr)
+    for net, mask in cfg["areas"]:  # add, not replace: replace would delete the route of a local network for good
+        sh("ip", "route", "add", f"{net}/{mask}", "dev", name, check=False)
+    if (ip_json("route", "get", firewall) or [{}])[0].get("dev") == name:
+        print(f"warning: the firewall address {firewall} is inside a pushed route: "
+              "the tunnel would carry its own connection", file=sys.stderr)
     if cfg["dns"] and not no_dns:
         if shutil.which("resolvectl"):
             sh("resolvectl", "dns", name, *cfg["dns"], check=False)
         else:
             print("resolvectl not found, DNS servers not set:", cfg["dns"], file=sys.stderr)
     return fd, name  # non-persistent tun: closing fd removes the interface, its routes and DNS
+
+
+def keepalive(s):
+    """The protocol has no keepalive: let TCP notice within 90 s that the network went away."""
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for opt, v in ((socket.TCP_KEEPIDLE, 30), (socket.TCP_KEEPINTVL, 10), (socket.TCP_KEEPCNT, 6),
+                   (socket.TCP_USER_TIMEOUT, 90000)):
+        s.setsockopt(socket.IPPROTO_TCP, opt, v)
 
 
 def pump(s, fd, extra, verbose):
@@ -133,7 +173,7 @@ def pump(s, fd, extra, verbose):
         if s in r:
             d = s.recv(65536)
             if not d:
-                print("tunnel closed by the firewall", file=sys.stderr)
+                print("tunnel closed", file=sys.stderr)
                 return
             buf += d
             while len(buf) >= 2 and len(buf) >= 2 + (n := struct.unpack(">H", buf[:2])[0]):
@@ -153,6 +193,8 @@ def main():
     g.add_argument("--insecure", action="store_true", help="do not check the certificate")
     p.add_argument("--dev", default="zyvpn%d", help="tun interface name")
     p.add_argument("--no-dns", action="store_true", help="ignore the DNS servers pushed by the firewall")
+    p.add_argument("--mtu", type=int, default=MTU, help=f"MTU of the tun interface (default {MTU})")
+    p.add_argument("--reconnect", action="store_true", help="log in again when the tunnel drops")
     p.add_argument("--password-stdin", action="store_true",
                    help="read the password from the first line of stdin; disconnect when stdin is closed")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -169,25 +211,48 @@ def main():
     if a.password_stdin:  # the GUI runs us as root through pkexec and cannot signal us: it closes stdin instead
         threading.Thread(target=lambda: (sys.stdin.read(), os.kill(os.getpid(), signal.SIGTERM)), daemon=True).start()
 
-    tok = login(a, password)
-    print("login ok", file=sys.stderr)
+    up = False  # a tunnel has been up: only from then on does --reconnect try again
+    stale, delay = None, 5  # stale: a token whose logout did not reach the firewall
     try:
-        s, cfg, extra = negotiate(a, tok)
-        s.settimeout(None)
-        print(f"tunnel: ip {cfg['ip']} peer {cfg['peer']} dns {cfg['dns']} routes {cfg['areas']}", file=sys.stderr)
-        fd, name = setup_tun(a.dev, cfg, a.no_dns)
-        print(f"connected on {name}, Ctrl+C to disconnect", file=sys.stderr)
-        try:
-            pump(s, fd, extra, a.verbose)
-        finally:
-            os.close(fd)
-            s.close()
+        while True:
+            try:
+                if stale:  # or the firewall may refuse the new login as a second session
+                    logout(a, stale)
+                    stale = None
+                tok = login(a, password)
+                print("login ok", file=sys.stderr)
+                try:
+                    s, cfg, extra = negotiate(a, tok)
+                    s.settimeout(None)
+                    keepalive(s)
+                    print(f"tunnel: ip {cfg['ip']} peer {cfg['peer']} dns {cfg['dns']} routes {cfg['areas']}",
+                          file=sys.stderr)
+                    fd, name = setup_tun(a.dev, cfg, a.no_dns, a.mtu, s.getpeername()[0])
+                    print(f"connected on {name}, Ctrl+C to disconnect", file=sys.stderr)
+                    up, delay = True, 5
+                    try:
+                        pump(s, fd, extra, a.verbose)
+                    finally:
+                        os.close(fd)
+                        s.close()
+                finally:
+                    try:
+                        logout(a, tok)
+                        print("logged out", file=sys.stderr)
+                    except OSError as e:
+                        print("logout not sent:", e, file=sys.stderr)
+                        stale = tok
+            except OSError as e:
+                if not (a.reconnect and up):
+                    sys.exit(f"connection failed: {e}")
+                print(f"connection lost: {e}", file=sys.stderr)
+            if not a.reconnect:
+                break
+            print(f"reconnecting in {delay} s", file=sys.stderr)
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
     except KeyboardInterrupt:
         pass
-    finally:
-        logout(a, tok)
-        print("logged out", file=sys.stderr)
-
 
 if __name__ == "__main__":
     main()
