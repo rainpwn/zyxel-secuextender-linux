@@ -88,6 +88,7 @@ Check **Reconnect when the tunnel drops** to start the client with `--reconnect`
 | Feature | Status |
 |---|---|
 | Login, tunnel and traffic | Tested on an ATP700; reported working on a USG60 with firmware V4.73 ([#2](https://github.com/rainpwn/zyxel-secuextender-linux/issues/2)) |
+| Reconnecting with `--reconnect` | Tested after a network outage |
 | Routes and DNS pushed by the firewall | Applied as received; depends on the firewall's SSL VPN settings |
 | IPv6 inside the tunnel | Not supported: the firewall pushes IPv4 settings only |
 | Two-factor authentication, client certificates | Not implemented |
