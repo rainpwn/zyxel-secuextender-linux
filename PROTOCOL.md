@@ -118,7 +118,25 @@ Content-Length: 14
 perform=logout
 ```
 
+## 5. Two-factor authentication
+
+SecuExtender 4.0.5.0 has no code for this. Login and tunnel setup are the same for a user with two-factor authentication for VPN access, but the firewall drops the packets of the tunnel until the user is authorized. Checked on an ATP700 with Google Authenticator.
+
+The firewall serves an authorization page over HTTPS on a separate port, 8008 by default, with the same certificate as the SSL VPN port. On the ATP700 it answered on the firewall's public address and not on the peer address inside the tunnel. The page posts the code:
+
+```
+POST /2FA-access.cgi HTTP/1.1
+Host: <host>:8008
+Content-Type: application/x-www-form-urlencoded
+Content-Length: <n>
+
+key=<code>&mobile=1&typ=0
+```
+
+The request carries no cookie and no username. The answer is an HTML page whose script sets `var mySate = "1";` when the code is accepted and `"2"` when it is refused or expired. Once it is accepted the tunnel carries traffic. Logging out removes the authorization.
+
 ## Open questions
 
 - Whether the firewall closes idle tunnels, and after how long.
-- How two-factor authentication changes the login. The client contains code for selecting a certificate, which I have not traced.
+- What the firewall does with a tunnel that is not authorized within the valid time set on the firewall (3 minutes by default).
+- The client contains code for selecting a certificate, which I have not traced.

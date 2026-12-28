@@ -62,10 +62,11 @@ def load_size():
     return size if re.fullmatch(r"\d{3,5}x\d{3,5}", size) else None
 
 
-def save_servers(servers, reconnect, size, tray):
+def save_servers(servers, reconnect, size, tray, two_factor):
     body = "".join(f"  <server>\n    <host>{escape(h)}</host>\n    <user>{escape(u)}</user>\n  </server>\n"
                    for h, u in servers)
-    attrs = (' reconnect="yes"' if reconnect else "") + (' tray="yes"' if tray else "") + f' size="{size}"'
+    attrs = ((' reconnect="yes"' if reconnect else "") + (' tray="yes"' if tray else "")
+             + (' twofactor="yes"' if two_factor else "") + f' size="{size}"')
     with open(CONFIG, "w", encoding="utf-8") as f:
         f.write(f'<?xml version="1.0" standalone="yes"?>\n<SecuExtender{attrs}>\n{body}</SecuExtender>\n')
 
@@ -172,6 +173,7 @@ class App:
         self.root, self.proc, self.closing, self.events, self.images = root, None, False, queue.Queue(), []
         self.servers, self.latest, self.state = load_servers(), None, "idle"
         self.online = self.stopping = False
+        self.code_win = None  # the dialog asking for the two-factor code, while it is open
         scale = float(root.tk.call("tk", "scaling")) / (96 / 72)  # 1.0 at 96 dpi
         self.px = lambda n: max(1, round(n * scale))
         self.icon_size = 36 if scale >= 1.5 else 18
@@ -233,14 +235,18 @@ class App:
         self.reconnect_box = ttk.Checkbutton(card, text="Reconnect when the tunnel drops", variable=self.reconnect,
                                              style="Panel.TCheckbutton")
         self.reconnect_box.grid(row=4, column=1, sticky="w", pady=(px(3), 0))
+        self.two_factor = tk.BooleanVar(value=load_flag("twofactor"))
+        self.two_factor_box = ttk.Checkbutton(card, text="Ask for a two-factor code after connecting",
+                                              variable=self.two_factor, style="Panel.TCheckbutton")
+        self.two_factor_box.grid(row=5, column=1, sticky="w", pady=(px(3), 0))
         self.tray = tk.BooleanVar(value=bool(AppIndicator) and load_flag("tray"))
         if AppIndicator:
             ttk.Checkbutton(card, text="Show a tray icon and minimize to it", variable=self.tray,
                             command=self.show_tray, style="Panel.TCheckbutton").grid(
-                row=5, column=1, sticky="w", pady=(px(3), 0))
+                row=6, column=1, sticky="w", pady=(px(3), 0))
             self.start_tray()
         actions = ttk.Frame(card, style="Panel.TFrame")
-        actions.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
+        actions.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
         ttk.Label(actions, text="Server is host:port, the port defaults to 443.",
                   style="PanelMuted.TLabel").pack(side="left")
         self.icons = {k: self.icon(k) for k in ("connect", "disconnect")}
@@ -341,7 +347,7 @@ class App:
     def set_state(self, state, msg, style="Muted.TLabel"):
         """idle: form editable, Connect. busy: everything locked, spinner. connected: Disconnect."""
         self.state = state
-        for w in self.fields + [self.keep_box, self.reconnect_box]:
+        for w in self.fields + [self.keep_box, self.reconnect_box, self.two_factor_box]:
             w.state(["!disabled"] if state == "idle" else ["disabled"])
         self.show_forget()
         key, text, bstyle = (("disconnect", "Disconnect", "Danger.TButton") if state == "connected" or self.stopping
@@ -407,6 +413,8 @@ class App:
         cmd = [sys.executable, "-u", CLIENT, host, str(port), user, "--pin", fp, "--password-stdin"]
         if self.reconnect.get():
             cmd.append("--reconnect")
+        if self.two_factor.get():
+            cmd.append("--two-factor")
         if os.geteuid():
             cmd.insert(0, "pkexec")
             self.write("Waiting for authorization: the client needs root for the tun interface and the routes.\n",
@@ -435,6 +443,8 @@ class App:
                 self.events.put(lambda dev=m.group(1), ip=ip: self.connected(server, user, f"{dev}  ·  {ip}"))
             if line.startswith("reconnecting in"):
                 self.events.put(lambda: self.reconnecting(server))
+            if line.startswith("two-factor code required"):  # outside poll(): the output keeps coming meanwhile
+                self.events.put(lambda: self.root.after(0, self.ask_code))
         code = proc.wait()
         self.events.put(lambda: self.finished(code))
 
@@ -485,7 +495,8 @@ class App:
             self.close()
 
     def save(self):
-        save_servers(self.servers, self.reconnect.get(), self.root.geometry().split("+")[0], self.tray.get())
+        save_servers(self.servers, self.reconnect.get(), self.root.geometry().split("+")[0], self.tray.get(),
+                     self.two_factor.get())
 
     def close(self):
         try:
@@ -648,6 +659,34 @@ class App:
             side="left", padx=(px(8), 0))
         self.modal(win, cancel)  # no Enter binding: trusting a certificate must be a deliberate click
         return bool(ok)
+
+    def ask_code(self):
+        """The firewall lets nothing through the tunnel until it has the two-factor code: hand it to the client."""
+        if not self.proc or self.stopping or self.code_win and self.code_win.winfo_exists():
+            return
+        self.show()  # the client asks again after a reconnection, when the window may be in the tray
+        px, code = self.px, tk.StringVar()
+        self.code_win, frm = self.dialog("Two-factor code")
+        ttk.Label(frm, wraplength=px(320), justify="left",
+                  text="Enter the code from your authenticator app, or the one the firewall sent you.").pack(anchor="w")
+        entry = ttk.Entry(frm, textvariable=code)
+        entry.pack(fill="x", pady=(px(12), 0))
+
+        def send():
+            if not code.get().strip():
+                return
+            self.code_win.destroy()
+            try:
+                self.proc.stdin.write(code.get().strip() + "\n")
+                self.proc.stdin.flush()
+            except (AttributeError, OSError, ValueError):  # the client ended while the dialog was open
+                pass
+        btns = ttk.Frame(frm)
+        btns.pack(anchor="e", pady=(px(16), 0))
+        ttk.Button(btns, text="Cancel", command=self.code_win.destroy).pack(side="left")
+        ttk.Button(btns, text="Send", command=send, style="Accent.TButton").pack(side="left", padx=(px(8), 0))
+        self.code_win.bind("<Return>", lambda e: send())
+        self.modal(self.code_win, entry)
 
     def about(self):
         px = self.px

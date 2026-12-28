@@ -13,16 +13,17 @@ from urllib.parse import quote
 __version__ = "0.4.1"
 
 PROXY_PORT = 10444      # hard-coded in SecuExtender (SetConnCTX)
+ASK_CODE = "two-factor code required: type it and press Enter"  # the GUI looks for the part before the colon
 MTU = 1370              # MTU of the SecuExtender TAP adapter
 IFF_TUN, IFF_NO_PI, TUNSETIFF = 0x0001, 0x1000, 0x400454CA
 
 
-def tls_connect(a):
+def tls_connect(a, port=None):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # firewalls ship self-signed certificates: checked against --pin below
     ctx.maximum_version = ssl.TLSVersion.TLSv1_2  # same as the Windows client
-    s = ctx.wrap_socket(socket.create_connection((a.host, a.port), timeout=30), server_hostname=a.host)
+    s = ctx.wrap_socket(socket.create_connection((a.host, port or a.port), timeout=30), server_hostname=a.host)
     fp = hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
     if not a.insecure and fp != a.pin.replace(":", "").lower():
         sys.exit(f"Unexpected certificate, sha256={fp}\n(if this is your firewall, run again with --pin {fp})")
@@ -64,6 +65,36 @@ def logout(a, tok):
            f"Content-Length: {len(body)}\r\n\r\n{body}")
     with tls_connect(a) as s:
         s.sendall(req.encode())
+
+
+def authorize(a, code):
+    """Two-factor authentication: the firewall drops what the tunnel carries until this page accepts the code."""
+    hp = f"{a.host}:{a.two_factor_port}"
+    body = f"key={quote(code, safe='')}&mobile=1&typ=0"
+    req = (f"POST /2FA-access.cgi HTTP/1.1\r\nHost: {hp}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+           f"Connection: close\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+    with tls_connect(a, a.two_factor_port) as s:
+        s.sendall(req.encode())
+        return authorized(recv_until(s, b"</html>").decode("latin1"))
+
+
+def authorized(page):
+    return 'mySate = "1"' in page  # the page's own spelling; "2" is a refused or expired code
+
+
+def read_stdin(a):
+    """After the password, each line of stdin is a two-factor code. With --password-stdin the end of stdin
+    disconnects: the GUI runs us as root through pkexec and cannot signal us, so it closes stdin instead."""
+    for line in sys.stdin:
+        if a.two_factor and line.strip():
+            try:
+                ok = authorize(a, line.strip())
+            except (OSError, SystemExit) as e:  # SystemExit: the certificate on that port is not the pinned one
+                ok = False
+                print("two-factor code not sent:", e, file=sys.stderr)
+            print("two-factor code accepted" if ok else f"two-factor code refused\n{ASK_CODE}", file=sys.stderr)
+    if a.password_stdin:
+        os.kill(os.getpid(), signal.SIGTERM)
 
 
 def negotiate(a, tok):
@@ -197,6 +228,10 @@ def main():
     p.add_argument("--reconnect", action="store_true", help="log in again when the tunnel drops")
     p.add_argument("--password-stdin", action="store_true",
                    help="read the password from the first line of stdin; disconnect when stdin is closed")
+    p.add_argument("--two-factor", action="store_true",
+                   help="once connected, read the two-factor code from stdin and send it to the firewall")
+    p.add_argument("--two-factor-port", type=int, default=8008, metavar="PORT",
+                   help="port of the firewall's authorization page (default 8008)")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     a = p.parse_args()
@@ -208,8 +243,8 @@ def main():
         password = os.environ.get("ZYXEL_VPN_PASSWORD") or getpass.getpass("Password: ")
     for sig in (signal.SIGINT, signal.SIGTERM):  # kill and systemd stop must log out too
         signal.signal(sig, signal.default_int_handler)
-    if a.password_stdin:  # the GUI runs us as root through pkexec and cannot signal us: it closes stdin instead
-        threading.Thread(target=lambda: (sys.stdin.read(), os.kill(os.getpid(), signal.SIGTERM)), daemon=True).start()
+    if a.password_stdin or a.two_factor:
+        threading.Thread(target=read_stdin, args=(a,), daemon=True).start()
 
     up = False  # a tunnel has been up: only from then on does --reconnect try again
     stale, delay = None, 5  # stale: a token whose logout did not reach the firewall
@@ -229,6 +264,8 @@ def main():
                           file=sys.stderr)
                     fd, name = setup_tun(a.dev, cfg, a.no_dns, a.mtu, s.getpeername()[0])
                     print(f"connected on {name}, Ctrl+C to disconnect", file=sys.stderr)
+                    if a.two_factor:
+                        print(ASK_CODE, file=sys.stderr)
                     up, delay = True, 5
                     try:
                         pump(s, fd, extra, a.verbose)

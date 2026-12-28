@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks for the parts of zyxel_sslvpn.py that need no firewall. Run it on Linux: python3 test_zyxel_sslvpn.py"""
-from zyxel_sslvpn import overlaps, parse_config
+from zyxel_sslvpn import authorized, overlaps, parse_config
 
 cfg = parse_config("<configuration><node><ip>10.99.0.2</ip><localip>10.99.0.1</localip></node><dns>10.99.0.53</dns>"
                    "<area><ip>192.168.10.0</ip><mask>255.255.255.0</mask></area></configuration>")
@@ -30,4 +30,8 @@ check(("10.99.0.0", "255.255.255.0"))                                   # our ow
 check(("0.0.0.0", "0.0.0.0"))                                           # full tunnel: local networks stay local
 check(("10.5.0.0", "255.255.0.0"))                                      # a route without an interface
 check(("bad", "255.255.255.0"))
+# the firewall's answer to a two-factor code, as an ATP700 sends it
+assert authorized('<script language="JavaScript">\n\tvar mySate = "1";\n\t\n\tvar errorMsg = {')
+assert not authorized('<script language="JavaScript">\n\tvar mySate = "2";\n\t\n\tvar errorMsg = {')
+assert not authorized('<script language="JavaScript">\n\tvar myKey = "";')  # the page that asks for the code
 print("ok")
