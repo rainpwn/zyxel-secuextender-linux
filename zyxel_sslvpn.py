@@ -10,7 +10,7 @@ import argparse, getpass, hashlib, ipaddress, json, os, re, select, shutil, sign
 import sys, threading, time, fcntl
 from urllib.parse import quote
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 PROXY_PORT = 10444      # hard-coded in SecuExtender (SetConnCTX)
 ASK_CODE = "two-factor code required: type it and press Enter"  # the GUI looks for the part before the colon
