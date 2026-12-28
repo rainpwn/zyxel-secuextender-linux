@@ -46,11 +46,15 @@ The client:
 | `--mtu N` | MTU of the tun interface (default 1370) |
 | `--reconnect` | Log in again when the tunnel drops, waiting 5 to 60 seconds between attempts |
 | `--password-stdin` | Read the password from the first line of stdin, disconnect when stdin is closed |
+| `--two-factor` | Once connected, read the two-factor code from stdin and send it to the firewall |
+| `--two-factor-port N` | Port of the firewall's authorization page (default 8008) |
 | `-v` | Print the configuration XML and the first packet received |
 
 The password is read from the terminal, or from `ZYXEL_VPN_PASSWORD` for scripts.
 
 With `--reconnect` the client retries after network errors and after the firewall closes the tunnel. It stops if the first connection fails, if the firewall refuses the login or if the certificate changes. A tunnel whose network went away is detected within about 90 seconds.
+
+If your account has two-factor authentication for VPN access, add `--two-factor`. The firewall lets nothing through the tunnel until it receives your code, so the client asks for it as soon as the tunnel is up: type the code from your authenticator app, or the one the firewall sent you, and press Enter. A refused code can be typed again. With `--reconnect` the client asks for a new code after every reconnection. The authorization page must be reachable from the internet, on the port set under Two-factor Authentication on the firewall.
 
 ## Graphical interface
 
@@ -83,6 +87,8 @@ To remember the password, check **Remember password in the keyring** under the p
 
 Check **Reconnect when the tunnel drops** to start the client with `--reconnect`. The choice is saved as `reconnect="yes"` on the `<SecuExtender>` element of that file.
 
+Check **Ask for a two-factor code after connecting** to start the client with `--two-factor`: a dialog asks for the code once the tunnel is up, and again after a reconnection. The window uses port 8008 for the authorization page. The choice is saved as `twofactor="yes"` in the same file.
+
 Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
 
 The window opens at the size it had when you last closed it, saved as `size` in the same file.
@@ -105,7 +111,8 @@ The window opens at the size it had when you last closed it, saved as `size` in 
 | Reconnecting with `--reconnect` | Tested after a network outage |
 | Routes and DNS pushed by the firewall | Applied as received; depends on the firewall's SSL VPN settings |
 | IPv6 inside the tunnel | Not supported: the firewall pushes IPv4 settings only |
-| Two-factor authentication, client certificates | Not implemented |
+| Two-factor authentication with `--two-factor` | Tested on an ATP700 with Google Authenticator |
+| Client certificates | Not implemented |
 | `secuextender_gui.py` | Tested on Linux |
 | Remembering passwords in the GUI | Tested on Ubuntu 24.04 with GNOME Keyring |
 | Tray icon in the GUI | Reported working on Linux Mint 27 with Cinnamon ([#4](https://github.com/rainpwn/zyxel-secuextender-linux/issues/4)) |
