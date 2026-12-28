@@ -73,7 +73,7 @@ $ ./secuextender_gui.py
 
 `secuextender_gui.py` is a Tk window around the client. Run it as your normal user, keeping it next to `zyxel_sslvpn.py`; it starts the client as root through `pkexec`. On every connection it shows the certificate fingerprint and asks you to confirm it. Once connected you can minimize the window; it comes back if the tunnel drops.
 
-![Connected, with the statistics and the client output below the form](screenshots/main.png)
+![Connected, with the statistics below the form](screenshots/main.png)
 
 <p>
   <img src="screenshots/certificate.png" alt="Certificate fingerprint confirmation" width="49%">
@@ -100,9 +100,11 @@ Check **Ask for a two-factor code after connecting** to start the client with `-
 
 While connected, the window shows how long the tunnel has been up, the packets and bytes sent and received with the current speed, and the latency to the firewall, updated every 2 seconds.
 
+**Show details** opens the client output under the form. It opens by itself when a connection fails or drops.
+
 Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
 
-The window opens at the size it had when you last closed it, saved as `size` in the same file.
+The window opens at the width it had when you last closed it, and the details open at the height they had, saved as `size` in the same file.
 
 ## Tested devices
 

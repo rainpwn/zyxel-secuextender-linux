@@ -115,6 +115,18 @@ def newer(tag):
     return v(tag) > v(__version__)
 
 
+def dot(size, color):
+    """A filled circle with its edge blended into the window background; a canvas draws it jagged."""
+    img, r = tk.PhotoImage(width=size, height=size), size / 2
+    for y in range(size):
+        for x in range(size):
+            a = sum((x + i / 4 + .125 - r) ** 2 + (y + j / 4 + .125 - r) ** 2 <= r * r
+                    for i in range(4) for j in range(4)) / 16
+            img.put("#" + "".join(f"{round(int(C['bg'][k:k + 2], 16) * (1 - a) + int(color[k:k + 2], 16) * a):02x}"
+                                  for k in (1, 3, 5)), (x, y))
+    return img
+
+
 def theme(root, px):
     base = font.nametofont("TkDefaultFont")
     title = base.copy(); title.configure(size=int(base.cget("size") * 1.35), weight="bold")
@@ -181,15 +193,22 @@ class App:
         self.fonts = theme(root, px)
         root.title(f"{NAME} {__version__}")
         root.configure(background=C["bg"])
-        root.geometry(load_size() or f"{px(620)}x{px(640)}")
-        root.minsize(px(480), px(540))
+        self.start_w, self.open_h = map(int, (load_size() or f"{px(620)}x{px(640)}").split("x"))
+        root.geometry(f"{self.start_w}x{self.open_h}")
         root.iconphoto(True, tk.PhotoImage(data=ICONS["app@64"]))
 
         # status bar
-        bar = ttk.Frame(root, padding=(px(14), px(12), px(14), px(10)))
+        bar = ttk.Frame(root, padding=(px(16), px(14), px(14), px(12)))
         bar.pack(fill="x")
-        self.status = ttk.Label(bar)
-        self.status.pack(side="left")
+        self.dots = {k: dot(px(10), C[k]) for k in ("off", "accent", "ok", "danger")}
+        self.dot = ttk.Label(bar)
+        self.dot.pack(side="left", padx=(0, px(10)))
+        head = ttk.Frame(bar)
+        head.pack(side="left")
+        self.status = ttk.Label(head, font=self.fonts[0])
+        self.status.pack(anchor="w")
+        self.detail = ttk.Label(head, style="Muted.TLabel")
+        self.detail.pack(anchor="w")
         self.button(bar, "About", "about", self.about, "TButton").pack(side="right")
         self.update_link = ttk.Label(bar, style="Link.TLabel", cursor="hand2")
         self.update_link.bind("<Button-1>", lambda e: webbrowser.open(REPO + "/releases/latest"))
@@ -256,19 +275,25 @@ class App:
                                    command=lambda: root.withdraw() if self.in_tray() else root.iconify())
         self.spinner = ttk.Progressbar(actions, mode="indeterminate", length=px(90))
 
-        # statistics, shown while connected: a value and a line of detail for each
-        self.stats, self.stat = ttk.Frame(body, style="Panel.TFrame", padding=(px(16), px(10))), []
+        # statistics, shown while connected: one tile each, a value and two lines of detail
+        self.stats, self.stat = ttk.Frame(body), []
         for col, name in enumerate(("Connected for", "Sent", "Received", "Latency")):
             self.stats.columnconfigure(col, weight=1, uniform="stat")
-            ttk.Label(self.stats, text=name, style="PanelMuted.TLabel").grid(row=0, column=col, sticky="w")
-            pair = ttk.Label(self.stats, style="Panel.TLabel"), ttk.Label(self.stats, style="PanelMuted.TLabel")
-            for row, w in enumerate(pair, 1):
-                w.grid(row=row, column=col, sticky="w")
-            self.stat.append(pair)
+            tile = ttk.Frame(self.stats, style="Panel.TFrame", padding=(px(12), px(10)))
+            tile.grid(row=0, column=col, sticky="nsew", padx=(px(8) if col else 0, 0))
+            ttk.Label(tile, text=name, style="PanelMuted.TLabel").pack(anchor="w")
+            labels = [ttk.Label(tile, style="Panel.TLabel", font=self.fonts[0]),
+                      ttk.Label(tile, style="PanelMuted.TLabel"), ttk.Label(tile, style="PanelMuted.TLabel")]
+            for w in labels:
+                w.pack(anchor="w")
+            self.stat.append(labels)
 
-        # client output
-        log = ttk.Frame(body, style="Panel.TFrame")
-        log.pack(fill="both", expand=True, pady=(px(12), 0))
+        # client output, closed until asked for or until something fails
+        foot = ttk.Frame(body)
+        foot.pack(fill="x", pady=(px(10), 0))
+        self.details = ttk.Button(foot, command=lambda: self.show_details(not self.log.winfo_manager()))
+        self.details.pack(side="left")
+        self.log = log = ttk.Frame(body, style="Panel.TFrame")
         self.text = tk.Text(log, font="TkFixedFont", height=8, wrap="word", state="disabled", relief="flat",
                             background=C["surface"], foreground=C["ink"], selectbackground=C["select"],
                             selectforeground=C["ink"], inactiveselectbackground=C["select"],
@@ -282,10 +307,9 @@ class App:
         if self.servers:
             self.server.set(self.servers[0][0])
             self.user.set(self.servers[0][1])
-        self.set_state("idle", "Not connected")
+        self.set_state("idle", "Not connected", detail="Choose a server, enter your password and press Connect.")
+        self.show_details(False)
         self.lookup()
-        self.write("Choose a server, enter your password and press Connect. "
-                   "The client output appears here.\n", "muted")
         root.bind("<Return>", lambda e: self.state == "idle" and self.toggle())
         root.protocol("WM_DELETE_WINDOW", self.quit)
         root.bind("<Unmap>", lambda e: e.widget is root and root.after(100, self.hide))
@@ -354,7 +378,28 @@ class App:
             self.events.get()()
         self.root.after(100, self.poll)
 
-    def set_state(self, state, msg, style="Muted.TLabel"):
+    def show_details(self, on):
+        """Open or close the client output. Closed, the window is as tall as what it shows."""
+        if on and not self.log.winfo_manager():
+            self.log.pack(fill="both", expand=True, pady=(self.px(10), 0))
+            self.root.geometry(f"{self.width()}x{self.open_h}")
+        elif not on and self.log.winfo_manager():
+            self.open_h = self.root.winfo_height()
+            self.log.pack_forget()
+        self.details.config(text="Hide details" if on else "Show details")
+        self.root.resizable(True, on)
+        self.root.minsize(self.px(480), self.px(540) if on else 1)
+        self.fit()
+
+    def width(self):
+        return self.root.winfo_width() if self.root.winfo_ismapped() else self.start_w
+
+    def fit(self):
+        if not self.log.winfo_manager():
+            self.root.update_idletasks()
+            self.root.geometry(f"{self.width()}x{self.root.winfo_reqheight()}")
+
+    def set_state(self, state, msg, style="Muted.TLabel", detail=""):
         """idle: form editable, Connect. busy: everything locked, spinner. connected: Disconnect."""
         self.state = state
         for w in self.fields + [self.keep_box, self.reconnect_box, self.two_factor_box]:
@@ -378,8 +423,12 @@ class App:
             self.spinner.pack_forget()
         self.root.config(cursor="watch" if state == "busy" else "")
         self.status.config(text=msg, style=style)
+        self.detail.config(text=detail)
+        self.dot.config(image=self.dots["accent" if state == "busy" else
+                                        {"Online.TLabel": "ok", "Error.TLabel": "danger"}.get(style, "off")])
+        self.fit()
         if AppIndicator:
-            GLib.idle_add(self.tray_status.set_label, msg)
+            GLib.idle_add(self.tray_status.set_label, f"{msg}: {detail}" if state == "connected" else msg)
 
     def write(self, text, tag=()):
         self.text.configure(state="normal")
@@ -400,10 +449,10 @@ class App:
             return
         server, user = self.server.get().strip(), self.user.get().strip()
         if not server or not user:
-            self.set_state("idle", "Enter the server and the username.", "Error.TLabel")
+            self.set_state("idle", "Not connected", "Error.TLabel", "Enter the server and the username.")
             return
         self.clear()
-        self.set_state("busy", f"Contacting {server}...")
+        self.set_state("busy", "Connecting", detail=f"Contacting {server}")
         threading.Thread(target=self.check_certificate, args=(server, user), daemon=True).start()
 
     def check_certificate(self, server, user):
@@ -411,8 +460,8 @@ class App:
         try:
             fp = fingerprint(host, port)
         except (OSError, ValueError) as e:
-            self.events.put(lambda: (self.write(f"{server}: {e}\n"),
-                                     self.set_state("idle", f"Cannot reach {server}", "Error.TLabel")))
+            self.events.put(lambda: (self.write(f"{server}: {e}\n"), self.show_details(True),
+                                     self.set_state("idle", "Cannot reach the server", "Error.TLabel", server)))
             return
         self.events.put(lambda: self.start(server, user, fp))
 
@@ -439,10 +488,11 @@ class App:
         except OSError as e:
             self.proc = None
             self.write(f"Cannot start the client: {e}\n")
+            self.show_details(True)
             self.set_state("idle", "pkexec not found" if isinstance(e, FileNotFoundError) else "Not connected",
                            "Error.TLabel")
             return
-        self.set_state("busy", f"Connecting to {server}...")
+        self.set_state("busy", "Connecting", detail=server)
         threading.Thread(target=self.read_output, args=(self.proc, server, user), daemon=True).start()
 
     def read_output(self, proc, server, user):
@@ -467,7 +517,7 @@ class App:
         if self.stopping:
             return
         again, self.online = self.online, True
-        self.set_state("connected", f"●  Connected to {server}  ·  {detail}", "Online.TLabel")
+        self.set_state("connected", "Connected", "Online.TLabel", f"{server}  ·  {detail}")
         self.root.title(f"Connected to {server} - {NAME}")  # what the taskbar shows while minimized
         if again:  # reconnected: the server and the password are saved already
             return
@@ -489,41 +539,45 @@ class App:
         if not m or self.state != "connected":
             return
         up, sent, sent_bytes, sent_rate, got, got_bytes, got_rate, latency, retrans = m.groups()
-        values = ((up, ""), (sent, f"{sent_bytes}  ·  {sent_rate}"), (got, f"{got_bytes}  ·  {got_rate}"),
-                  (latency, retrans))
-        for (value, detail), (a, b) in zip(self.stat, values):
-            value.config(text=a)
-            detail.config(text=b)
-        self.stats.pack(fill="x", pady=(self.px(12), 0), after=self.card)
+        values = (up, "", ""), (sent_bytes, sent, sent_rate), (got_bytes, got, got_rate), (latency, retrans, "")
+        for labels, texts in zip(self.stat, values):
+            for w, text in zip(labels, texts):
+                w.config(text=text)
+        if not self.stats.winfo_manager():
+            self.stats.pack(fill="x", pady=(self.px(10), 0), after=self.card)
+            self.fit()
 
     def reconnecting(self, server):
         if not self.stopping:
-            self.set_state("connected", f"Connection lost, reconnecting to {server}...", "Error.TLabel")
+            self.set_state("connected", "Reconnecting", "Error.TLabel", f"The connection to {server} was lost.")
             self.root.title(f"Reconnecting to {server} - {NAME}")
 
     def stop(self):
         if not self.stopping:
             self.stopping = True
-            self.set_state("busy", "Disconnecting...")
+            self.set_state("busy", "Disconnecting")
             self.proc.stdin.close()  # the client logs out and exits when its stdin closes
 
     def finished(self, code):
         was_online, asked, self.proc, self.online, self.stopping = self.online, self.stopping, None, False, False
         self.root.title(f"{NAME} {__version__}")
         if was_online and not asked:  # the tunnel dropped while the window may be minimized: show it
-            self.set_state("idle", "Connection lost. The output below says why.", "Error.TLabel")
+            self.show_details(True)
+            self.set_state("idle", "Connection lost", "Error.TLabel", "The details below say why.")
             self.root.deiconify()
         elif was_online:
             self.set_state("idle", "Disconnected")
         elif code in (126, 127) and os.geteuid():
-            self.set_state("idle", "Authorization was refused or cancelled.", "Error.TLabel")
+            self.set_state("idle", "Not authorized", "Error.TLabel", "Authorization was refused or cancelled.")
         else:
-            self.set_state("idle", "Connection failed. The output below says why.", "Error.TLabel")
+            self.show_details(True)
+            self.set_state("idle", "Connection failed", "Error.TLabel", "The details below say why.")
         if self.closing:
             self.close()
 
     def save(self):
-        save_servers(self.servers, self.reconnect.get(), self.root.geometry().split("+")[0], self.tray.get(),
+        height = self.root.winfo_height() if self.log.winfo_manager() else self.open_h  # the height with details open
+        save_servers(self.servers, self.reconnect.get(), f"{self.root.winfo_width()}x{height}", self.tray.get(),
                      self.two_factor.get())
 
     def close(self):
