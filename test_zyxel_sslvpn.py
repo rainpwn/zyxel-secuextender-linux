@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks for the parts of zyxel_sslvpn.py that need no firewall. Run it on Linux: python3 test_zyxel_sslvpn.py"""
-from zyxel_sslvpn import authorized, overlaps, parse_config
+from zyxel_sslvpn import authorized, overlaps, parse_config, size, stats_line
 
 cfg = parse_config("<configuration><node><ip>10.99.0.2</ip><localip>10.99.0.1</localip></node><dns>10.99.0.53</dns>"
                    "<area><ip>192.168.10.0</ip><mask>255.255.255.0</mask></area></configuration>")
@@ -34,4 +34,8 @@ check(("bad", "255.255.255.0"))
 assert authorized('<script language="JavaScript">\n\tvar mySate = "1";\n\t\n\tvar errorMsg = {')
 assert not authorized('<script language="JavaScript">\n\tvar mySate = "2";\n\t\n\tvar errorMsg = {')
 assert not authorized('<script language="JavaScript">\n\tvar myKey = "";')  # the page that asks for the code
+assert [size(n) for n in (0, 999, 1000, 1500000, 2.5e12)] == ["0 B", "999 B", "1.0 kB", "1.5 MB", "2500.0 GB"]
+assert stats_line(3725, [10, 2000, 20, 3000000], [512, 20480], 23400, 2) == (
+    "up 1:02:05, sent 10 packets 2.0 kB 512 B/s, received 20 packets 3.0 MB 20.5 kB/s, latency 23 ms, 2 retransmissions")
+assert stats_line(5, [1, 84, 0, 0], None, 0, 0) == "up 0:00:05, sent 1 packets 84 B, received 0 packets 0 B, latency 0 ms, 0 retransmissions"
 print("ok")

@@ -181,8 +181,8 @@ class App:
         self.fonts = theme(root, px)
         root.title(f"{NAME} {__version__}")
         root.configure(background=C["bg"])
-        root.geometry(load_size() or f"{px(620)}x{px(560)}")
-        root.minsize(px(480), px(460))
+        root.geometry(load_size() or f"{px(620)}x{px(640)}")
+        root.minsize(px(480), px(540))
         root.iconphoto(True, tk.PhotoImage(data=ICONS["app@64"]))
 
         # status bar
@@ -198,7 +198,7 @@ class App:
         body.pack(fill="both", expand=True)
 
         # connection card
-        card = ttk.Frame(body, style="Panel.TFrame", padding=px(16))
+        self.card = card = ttk.Frame(body, style="Panel.TFrame", padding=px(16))
         card.pack(fill="x")
         card.columnconfigure(1, weight=1)
         self.server, self.user, self.password = tk.StringVar(), tk.StringVar(), tk.StringVar()
@@ -255,6 +255,16 @@ class App:
         self.minimize = ttk.Button(actions, text="Minimize",
                                    command=lambda: root.withdraw() if self.in_tray() else root.iconify())
         self.spinner = ttk.Progressbar(actions, mode="indeterminate", length=px(90))
+
+        # statistics, shown while connected: a value and a line of detail for each
+        self.stats, self.stat = ttk.Frame(body, style="Panel.TFrame", padding=(px(16), px(10))), []
+        for col, name in enumerate(("Connected for", "Sent", "Received", "Latency")):
+            self.stats.columnconfigure(col, weight=1, uniform="stat")
+            ttk.Label(self.stats, text=name, style="PanelMuted.TLabel").grid(row=0, column=col, sticky="w")
+            pair = ttk.Label(self.stats, style="Panel.TLabel"), ttk.Label(self.stats, style="PanelMuted.TLabel")
+            for row, w in enumerate(pair, 1):
+                w.grid(row=row, column=col, sticky="w")
+            self.stat.append(pair)
 
         # client output
         log = ttk.Frame(body, style="Panel.TFrame")
@@ -359,6 +369,7 @@ class App:
             self.minimize.pack(side="right", padx=(0, self.px(8)))
         else:
             self.minimize.pack_forget()
+            self.stats.pack_forget()
         if state == "busy":
             self.spinner.pack(side="right", padx=(0, self.px(12)))
             self.spinner.start(12)
@@ -415,6 +426,7 @@ class App:
             cmd.append("--reconnect")
         if self.two_factor.get():
             cmd.append("--two-factor")
+        cmd += ["--stats", "2"]
         if os.geteuid():
             cmd.insert(0, "pkexec")
             self.write("Waiting for authorization: the client needs root for the tun interface and the routes.\n",
@@ -436,6 +448,9 @@ class App:
     def read_output(self, proc, server, user):
         ip = ""
         for line in proc.stdout:
+            if line.startswith("stats: "):
+                self.events.put(lambda line=line: self.show_stats(line))
+                continue
             self.events.put(lambda line=line: self.write(line))
             if m := re.match(r"tunnel: ip (\S+)", line):
                 ip = m.group(1)
@@ -467,6 +482,19 @@ class App:
             self.keyring("store", key, lambda ok, err: self.kept(key, ok, err), self.password.get())
         elif KEYRING and self.saved == key:  # the box was unchecked
             self.forget(key)
+
+    def show_stats(self, line):
+        m = re.match(r"stats: up (\S+), sent (\d+ packets) (\S+ \S+) (\S+ \S+/s), received (\d+ packets) (\S+ \S+) (\S+ \S+/s), "
+                     r"latency (\d+ ms), (\d+ retransmissions)", line)
+        if not m or self.state != "connected":
+            return
+        up, sent, sent_bytes, sent_rate, got, got_bytes, got_rate, latency, retrans = m.groups()
+        values = ((up, ""), (sent, f"{sent_bytes}  ·  {sent_rate}"), (got, f"{got_bytes}  ·  {got_rate}"),
+                  (latency, retrans))
+        for (value, detail), (a, b) in zip(self.stat, values):
+            value.config(text=a)
+            detail.config(text=b)
+        self.stats.pack(fill="x", pady=(self.px(12), 0), after=self.card)
 
     def reconnecting(self, server):
         if not self.stopping:

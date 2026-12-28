@@ -194,26 +194,65 @@ def keepalive(s):
         s.setsockopt(socket.IPPROTO_TCP, opt, v)
 
 
-def pump(s, fd, extra, verbose):
+def size(n):
+    for unit in ("B", "kB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+def tcp_info(s):
+    """(round trip time in microseconds, segments retransmitted) of the connection to the firewall, from the kernel."""
+    try:
+        info = s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 104)
+        return struct.unpack_from("I", info, 68)[0], struct.unpack_from("I", info, 100)[0]  # tcpi_rtt, tcpi_total_retrans
+    except (OSError, struct.error):
+        return 0, 0
+
+
+def stats_line(up, c, rate, rtt, retrans):
+    """c: packets and bytes sent, packets and bytes received. rate: bytes per second each way, or None."""
+    m, sec = divmod(int(up), 60)
+    sent, received = (f"{c[i]} packets {size(c[i + 1])}" + (f" {size(rate[i // 2])}/s" if rate else "") for i in (0, 2))
+    return (f"up {m // 60}:{m % 60:02}:{sec:02}, sent {sent}, received {received}, "
+            f"latency {rtt / 1000:.0f} ms, {retrans} retransmissions")
+
+
+def pump(s, fd, extra, verbose, every=0):
+    """Move packets until the tunnel closes. every: seconds between two lines of statistics, 0 for none."""
     buf, first = extra, True
-    while True:
-        r = [s] if s.pending() else select.select([s, fd], [], [])[0]
-        if fd in r:
-            pkt = os.read(fd, 65535)
-            s.sendall(struct.pack(">H", len(pkt)) + pkt)
-        if s in r:
-            d = s.recv(65536)
-            if not d:
-                print("tunnel closed", file=sys.stderr)
-                return
-            buf += d
-            while len(buf) >= 2 and len(buf) >= 2 + (n := struct.unpack(">H", buf[:2])[0]):
-                pkt, buf = buf[2:2 + n], buf[2 + n:]
-                if first:
-                    first = False
-                    if verbose or pkt[:1] and pkt[0] >> 4 not in (4, 6):
-                        print("first packet from the firewall:", pkt[:32].hex(), file=sys.stderr)
-                os.write(fd, pkt)
+    c, start = [0, 0, 0, 0], time.monotonic()
+    last, due = list(c), start + every
+    try:
+        while True:
+            wait = max(due - time.monotonic(), 0) if every else None
+            r = [s] if s.pending() else select.select([s, fd], [], [], wait)[0]
+            if every and (now := time.monotonic()) >= due:
+                rate = [(c[1] - last[1]) / every, (c[3] - last[3]) / every]
+                print("stats:", stats_line(now - start, c, rate, *tcp_info(s)), file=sys.stderr)
+                last, due = list(c), now + every
+            if fd in r:
+                pkt = os.read(fd, 65535)
+                s.sendall(struct.pack(">H", len(pkt)) + pkt)
+                c[0] += 1
+                c[1] += len(pkt)
+            if s in r:
+                d = s.recv(65536)
+                if not d:
+                    print("tunnel closed", file=sys.stderr)
+                    return
+                buf += d
+                while len(buf) >= 2 and len(buf) >= 2 + (n := struct.unpack(">H", buf[:2])[0]):
+                    pkt, buf = buf[2:2 + n], buf[2 + n:]
+                    if first:
+                        first = False
+                        if verbose or pkt[:1] and pkt[0] >> 4 not in (4, 6):
+                            print("first packet from the firewall:", pkt[:32].hex(), file=sys.stderr)
+                    os.write(fd, pkt)
+                    c[2] += 1
+                    c[3] += n
+    finally:
+        print("total:", stats_line(time.monotonic() - start, c, None, *tcp_info(s)), file=sys.stderr)
 
 
 def main():
@@ -232,6 +271,8 @@ def main():
                    help="once connected, read the two-factor code from stdin and send it to the firewall")
     p.add_argument("--two-factor-port", type=int, default=8008, metavar="PORT",
                    help="port of the firewall's authorization page (default 8008)")
+    p.add_argument("--stats", type=int, default=0, metavar="SECONDS",
+                   help="print packets, bytes, speed and latency every SECONDS")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     a = p.parse_args()
@@ -268,7 +309,7 @@ def main():
                         print(ASK_CODE, file=sys.stderr)
                     up, delay = True, 5
                     try:
-                        pump(s, fd, extra, a.verbose)
+                        pump(s, fd, extra, a.verbose, max(a.stats, 0))
                     finally:
                         os.close(fd)
                         s.close()
