@@ -8,7 +8,7 @@ An SSL VPN client for Zyxel firewalls (USG FLEX, ATP and VPN series running ZLD)
 
 Write-up: [Zyxel ZON and SecuExtender, now on Linux](https://rainpwn.blog/blog/zyxel-tools-on-linux/)
 
-Tested on an ATP700 and reported working on a USG60. See [Status](#status) for details, and [report your firewall](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) if it is not listed.
+See [Tested devices](#tested-devices) for the firewalls it has been tried on and [Status](#status) for the features, and [report your firewall](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) if it is not listed.
 
 ## Usage
 
@@ -83,17 +83,32 @@ To remember the password, check **Remember password in the keyring** under the p
 
 Check **Reconnect when the tunnel drops** to start the client with `--reconnect`. The choice is saved as `reconnect="yes"` on the `<SecuExtender>` element of that file.
 
+Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
+
+The window opens at the size it had when you last closed it, saved as `size` in the same file.
+
+## Tested devices
+
+| Device | Result |
+|---|---|
+| ATP100 | Works |
+| ATP200 | Works |
+| ATP700 | Works |
+| USG40 | Works |
+| USG60 | Works, reported with firmware V4.73 ([#2](https://github.com/rainpwn/zyxel-secuextender-linux/issues/2)) |
+
 ## Status
 
 | Feature | Status |
 |---|---|
-| Login, tunnel and traffic | Tested on an ATP700; reported working on a USG60 with firmware V4.73 ([#2](https://github.com/rainpwn/zyxel-secuextender-linux/issues/2)) |
+| Login, tunnel and traffic | Tested on the firewalls in [Tested devices](#tested-devices) |
 | Reconnecting with `--reconnect` | Tested after a network outage |
 | Routes and DNS pushed by the firewall | Applied as received; depends on the firewall's SSL VPN settings |
 | IPv6 inside the tunnel | Not supported: the firewall pushes IPv4 settings only |
 | Two-factor authentication, client certificates | Not implemented |
 | `secuextender_gui.py` | Tested on Linux |
 | Remembering passwords in the GUI | Tested on Ubuntu 24.04 with GNOME Keyring |
+| Tray icon in the GUI | Not yet confirmed on a desktop with a system tray |
 
 If it works or fails on another model, please [open an issue](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) with the model, the firmware version and the output of `-v` with addresses redacted.
 
@@ -104,6 +119,7 @@ If it works or fails on another model, please [open an issue](https://github.com
 - `iproute2`, and `resolvectl` (systemd-resolved) if you want the pushed DNS servers applied
 - For the GUI: Tk for Python (`python3-tk` on Debian and Ubuntu) and `pkexec` (polkit)
 - To remember passwords in the GUI (optional): `secret-tool` (`libsecret-tools` on Debian and Ubuntu, `libsecret` on Fedora) and a keyring such as GNOME Keyring
+- For the tray icon in the GUI (optional): PyGObject and the Ayatana AppIndicator library (`python3-gi` and `gir1.2-ayatanaappindicator3-0.1` on Debian and Ubuntu)
 
 ## Install
 
