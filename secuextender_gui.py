@@ -9,7 +9,7 @@ only if you ask, in the desktop keyring (Secret Service), never in that file.
 Needs Tkinter (Debian/Ubuntu: python3-tk, Fedora: python3-tkinter) and pkexec (polkit). Remembering passwords
 also needs secret-tool (Debian/Ubuntu: libsecret-tools, Fedora: libsecret) and a keyring such as gnome-keyring.
 """
-import hashlib, json, os, queue, re, shutil, subprocess, sys, threading, urllib.request, webbrowser
+import base64, hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, urllib.request, webbrowser
 import tkinter as tk
 import xml.etree.ElementTree as ET
 from tkinter import font, ttk
@@ -18,6 +18,14 @@ from xml.sax.saxutils import escape
 
 import zyxel_sslvpn
 from zyxel_sslvpn import __version__
+
+try:  # optional, for the tray icon: python3-gi and gir1.2-ayatanaappindicator3-0.1
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator, GLib, Gtk
+except (ImportError, ValueError):
+    AppIndicator = None
 
 NAME = "SecuExtender for Linux"
 CONFIG = os.path.expanduser("~/SecuExtender.xml")
@@ -38,18 +46,28 @@ def load_servers():
     return [(s.findtext("host", "").strip(), s.findtext("user", "").strip()) for s in root.iter("server")]
 
 
-def load_reconnect():
+def load_flag(name):
     try:
-        return ET.parse(CONFIG).getroot().get("reconnect") == "yes"
+        return ET.parse(CONFIG).getroot().get(name) == "yes"
     except (OSError, ET.ParseError):
         return False
 
 
-def save_servers(servers, reconnect):
+def load_size():
+    """The window size saved on the last close, as Tk's WIDTHxHEIGHT, or None."""
+    try:
+        size = ET.parse(CONFIG).getroot().get("size", "")
+    except (OSError, ET.ParseError):
+        return None
+    return size if re.fullmatch(r"\d{3,5}x\d{3,5}", size) else None
+
+
+def save_servers(servers, reconnect, size, tray):
     body = "".join(f"  <server>\n    <host>{escape(h)}</host>\n    <user>{escape(u)}</user>\n  </server>\n"
                    for h, u in servers)
+    attrs = (' reconnect="yes"' if reconnect else "") + (' tray="yes"' if tray else "") + f' size="{size}"'
     with open(CONFIG, "w", encoding="utf-8") as f:
-        f.write(f'<?xml version="1.0" standalone="yes"?>\n<SecuExtender{' reconnect="yes"' if reconnect else ''}>\n{body}</SecuExtender>\n')
+        f.write(f'<?xml version="1.0" standalone="yes"?>\n<SecuExtender{attrs}>\n{body}</SecuExtender>\n')
 
 
 def split_server(server):
@@ -161,7 +179,7 @@ class App:
         self.fonts = theme(root, px)
         root.title(f"{NAME} {__version__}")
         root.configure(background=C["bg"])
-        root.geometry(f"{px(620)}x{px(560)}")
+        root.geometry(load_size() or f"{px(620)}x{px(560)}")
         root.minsize(px(480), px(460))
         root.iconphoto(True, tk.PhotoImage(data=ICONS["app@64"]))
 
@@ -211,18 +229,25 @@ class App:
                       text="Run this window as your user to remember the password." if os.geteuid() == 0 else
                       "Install secret-tool (libsecret-tools) to remember the password.").grid(
                 row=3, column=1, sticky="w", pady=(px(3), 0))
-        self.reconnect = tk.BooleanVar(value=load_reconnect())
+        self.reconnect = tk.BooleanVar(value=load_flag("reconnect"))
         self.reconnect_box = ttk.Checkbutton(card, text="Reconnect when the tunnel drops", variable=self.reconnect,
                                              style="Panel.TCheckbutton")
         self.reconnect_box.grid(row=4, column=1, sticky="w", pady=(px(3), 0))
+        self.tray = tk.BooleanVar(value=bool(AppIndicator) and load_flag("tray"))
+        if AppIndicator:
+            ttk.Checkbutton(card, text="Show a tray icon and minimize to it", variable=self.tray,
+                            command=self.show_tray, style="Panel.TCheckbutton").grid(
+                row=5, column=1, sticky="w", pady=(px(3), 0))
+            self.start_tray()
         actions = ttk.Frame(card, style="Panel.TFrame")
-        actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
+        actions.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
         ttk.Label(actions, text="Server is host:port, the port defaults to 443.",
                   style="PanelMuted.TLabel").pack(side="left")
         self.icons = {k: self.icon(k) for k in ("connect", "disconnect")}
         self.action = ttk.Button(actions, compound="left", command=self.toggle)
         self.action.pack(side="right")
-        self.minimize = ttk.Button(actions, text="Minimize", command=root.iconify)
+        self.minimize = ttk.Button(actions, text="Minimize",
+                                   command=lambda: root.withdraw() if self.in_tray() else root.iconify())
         self.spinner = ttk.Progressbar(actions, mode="indeterminate", length=px(90))
 
         # client output
@@ -247,6 +272,7 @@ class App:
                    "The client output appears here.\n", "muted")
         root.bind("<Return>", lambda e: self.state == "idle" and self.toggle())
         root.protocol("WM_DELETE_WINDOW", self.quit)
+        root.bind("<Unmap>", lambda e: e.widget is root and root.after(100, self.hide))
         self.poll()
         self.check_update()
         (self.fields[2] if self.servers else self.combo).focus_set()
@@ -268,6 +294,44 @@ class App:
     def button(self, parent, text, key, fn, style):
         on, off = self.icon(key)
         return ttk.Button(parent, text=text, image=(on, "disabled", off), compound="left", command=fn, style=style)
+
+    def start_tray(self):
+        """GTK runs in its own thread; menu clicks come back to Tk through the event queue."""
+        self.tmp = tempfile.TemporaryDirectory()  # the indicator takes its icon from a file
+        png = os.path.join(self.tmp.name, "secuextender.png")
+        with open(png, "wb") as f:
+            f.write(base64.b64decode(ICONS["app@64"]))
+        self.indicator = AppIndicator.Indicator.new("secuextender-gui", png,
+                                                    AppIndicator.IndicatorCategory.APPLICATION_STATUS)
+        menu = Gtk.Menu()
+        self.tray_status = Gtk.MenuItem(label="", sensitive=False)
+        show = Gtk.MenuItem(label="Show window")
+        show.connect("activate", lambda _: self.events.put(self.show))
+        leave = Gtk.MenuItem(label="Quit")
+        leave.connect("activate", lambda _: self.events.put(self.quit))
+        for item in (self.tray_status, show, Gtk.SeparatorMenuItem(), leave):
+            menu.append(item)
+        menu.show_all()
+        self.indicator.set_menu(menu)
+        self.indicator.set_secondary_activate_target(show)  # middle click
+        self.show_tray()
+        threading.Thread(target=Gtk.main, daemon=True).start()
+
+    def show_tray(self):
+        status = AppIndicator.IndicatorStatus
+        GLib.idle_add(self.indicator.set_status, status.ACTIVE if self.tray.get() else status.PASSIVE)
+
+    def in_tray(self):
+        """The icon is on and a tray is showing it; without a tray a hidden window could not come back."""
+        return self.tray.get() and self.indicator.get_property("connected")
+
+    def hide(self):
+        if self.in_tray() and self.root.state() == "iconic":  # minimized: leave the taskbar too
+            self.root.withdraw()
+
+    def show(self):
+        self.root.deiconify()
+        self.root.lift()
 
     def poll(self):  # worker threads hand callbacks to the Tk thread through this queue
         while not self.events.empty():
@@ -297,6 +361,8 @@ class App:
             self.spinner.pack_forget()
         self.root.config(cursor="watch" if state == "busy" else "")
         self.status.config(text=msg, style=style)
+        if AppIndicator:
+            GLib.idle_add(self.tray_status.set_label, msg)
 
     def write(self, text, tag=()):
         self.text.configure(state="normal")
@@ -383,7 +449,7 @@ class App:
         self.servers = [(server, user)] + [s for s in self.servers if s[0] != server]
         self.combo["values"] = [h for h, _ in self.servers]
         try:
-            save_servers(self.servers, self.reconnect.get())
+            self.save()
         except OSError as e:
             self.write(f"Cannot save {CONFIG}: {e}\n")
         key = split_server(server) + (user,)
@@ -416,11 +482,21 @@ class App:
         else:
             self.set_state("idle", "Connection failed. The output below says why.", "Error.TLabel")
         if self.closing:
-            self.root.destroy()
+            self.close()
+
+    def save(self):
+        save_servers(self.servers, self.reconnect.get(), self.root.geometry().split("+")[0], self.tray.get())
+
+    def close(self):
+        try:
+            self.save()  # keeps the window size for the next start
+        except OSError:
+            pass
+        self.root.destroy()
 
     def quit(self):
         if not self.proc:
-            self.root.destroy()
+            self.close()
         else:
             self.closing = True
             self.stop()
