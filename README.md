@@ -108,7 +108,7 @@ The window opens at the size it had when you last closed it, saved as `size` in 
 | Two-factor authentication, client certificates | Not implemented |
 | `secuextender_gui.py` | Tested on Linux |
 | Remembering passwords in the GUI | Tested on Ubuntu 24.04 with GNOME Keyring |
-| Tray icon in the GUI | Not yet confirmed on a desktop with a system tray |
+| Tray icon in the GUI | Reported working on Linux Mint 27 with Cinnamon ([#4](https://github.com/rainpwn/zyxel-secuextender-linux/issues/4)) |
 
 If it works or fails on another model, please [open an issue](https://github.com/rainpwn/zyxel-secuextender-linux/issues/new?template=device-report.yml) with the model, the firmware version and the output of `-v` with addresses redacted.
 
