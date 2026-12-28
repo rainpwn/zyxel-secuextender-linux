@@ -48,11 +48,20 @@ The client:
 | `--password-stdin` | Read the password from the first line of stdin, disconnect when stdin is closed |
 | `--two-factor` | Once connected, read the two-factor code from stdin and send it to the firewall |
 | `--two-factor-port N` | Port of the firewall's authorization page (default 8008) |
+| `--stats N` | Print packets, bytes, speed and latency every N seconds |
 | `-v` | Print the configuration XML and the first packet received |
 
 The password is read from the terminal, or from `ZYXEL_VPN_PASSWORD` for scripts.
 
 With `--reconnect` the client retries after network errors and after the firewall closes the tunnel. It stops if the first connection fails, if the firewall refuses the login or if the certificate changes. A tunnel whose network went away is detected within about 90 seconds.
+
+With `--stats 5` the client prints a line like this every 5 seconds:
+
+```
+stats: up 0:14:32, sent 18342 packets 2.9 MB 4.1 kB/s, received 24107 packets 21.6 MB 38.2 kB/s, latency 23 ms, 2 retransmissions
+```
+
+Packets and bytes are what went through the tunnel since it came up, and the speed is the average since the previous line. Latency is the round trip time to the firewall that the kernel measures on the tunnel's TCP connection, and retransmissions counts the TCP segments it had to send again. When the tunnel ends the client prints the same counters once more, starting with `total:`.
 
 If your account has two-factor authentication for VPN access, add `--two-factor`. The firewall lets nothing through the tunnel until it receives your code, so the client asks for it as soon as the tunnel is up: type the code from your authenticator app, or the one the firewall sent you, and press Enter. A refused code can be typed again. With `--reconnect` the client asks for a new code after every reconnection. The authorization page must be reachable from the internet, on the port set under Two-factor Authentication on the firewall.
 
@@ -64,7 +73,7 @@ $ ./secuextender_gui.py
 
 `secuextender_gui.py` is a Tk window around the client. Run it as your normal user, keeping it next to `zyxel_sslvpn.py`; it starts the client as root through `pkexec`. On every connection it shows the certificate fingerprint and asks you to confirm it. Once connected you can minimize the window; it comes back if the tunnel drops.
 
-![Connected, with the client output below the form](screenshots/main.png)
+![Connected, with the statistics and the client output below the form](screenshots/main.png)
 
 <p>
   <img src="screenshots/certificate.png" alt="Certificate fingerprint confirmation" width="49%">
@@ -88,6 +97,8 @@ To remember the password, check **Remember password in the keyring** under the p
 Check **Reconnect when the tunnel drops** to start the client with `--reconnect`. The choice is saved as `reconnect="yes"` on the `<SecuExtender>` element of that file.
 
 Check **Ask for a two-factor code after connecting** to start the client with `--two-factor`: a dialog asks for the code once the tunnel is up, and again after a reconnection. The window uses port 8008 for the authorization page. The choice is saved as `twofactor="yes"` in the same file.
+
+While connected, the window shows how long the tunnel has been up, the packets and bytes sent and received with the current speed, and the latency to the firewall, updated every 2 seconds.
 
 Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
 
