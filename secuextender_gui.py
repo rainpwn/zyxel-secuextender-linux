@@ -286,8 +286,7 @@ class App:
             self.start_tray()
         actions = ttk.Frame(card, style="Panel.TFrame")
         actions.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
-        ttk.Label(actions, text="Server is host:port, the port defaults to 443.",
-                  style="PanelMuted.TLabel").pack(side="left")
+        self.hint = ttk.Label(actions, text="Server is host:port, the port defaults to 443.", style="PanelMuted.TLabel")
         self.icons = {k: self.icon(k) for k in ("connect", "disconnect")}
         self.action = ttk.Button(actions, compound="left", command=self.toggle)
         self.action.pack(side="right")
@@ -460,6 +459,10 @@ class App:
         on, off = self.icons[key]
         self.action.configure(text=text, image=(on, "disabled", off), style=bstyle)
         self.action.state(["disabled"] if state == "busy" else ["!disabled"])
+        if state == "idle":  # only while the server can be edited: beside it, a wide font would clip the buttons
+            self.hint.pack(side="left")
+        else:
+            self.hint.pack_forget()
         if state == "connected":  # not every desktop puts a minimize button on the title bar
             self.minimize.pack(side="right", padx=(0, self.px(8)))
         else:
