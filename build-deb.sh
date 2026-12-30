@@ -40,8 +40,8 @@ Version: $version
 Architecture: all
 Maintainer: rainpwn <rainpwn@users.noreply.github.com>
 Installed-Size: $(du -sk "$root" | cut -f1)
-Depends: python3 (>= 3.8), iproute2
-Recommends: python3-tk, pkexec | policykit-1, python3-gi, gir1.2-ayatanaappindicator3-0.1
+Depends: python3 (>= 3.8), python3-tk, iproute2, pkexec | policykit-1
+Recommends: python3-gi, gir1.2-ayatanaappindicator3-0.1
 Suggests: libsecret-tools, systemd-resolved
 Section: net
 Priority: optional
