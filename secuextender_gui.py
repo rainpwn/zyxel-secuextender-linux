@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """secuextender_gui.py - graphical front end for zyxel_sslvpn.py. It runs as your user and starts the client
-as root through pkexec, so the system asks for your password at every connection.
+as root through pkexec, so the system asks for your password at every connection. It asks you to confirm the
+certificate of a server the first time, and again only if the certificate changes.
 
   ./secuextender_gui.py
 
@@ -46,6 +47,16 @@ def load_servers():
     return [(s.findtext("host", "").strip(), s.findtext("user", "").strip()) for s in root.iter("server")]
 
 
+def load_pins():
+    """The certificate fingerprint accepted for each saved server."""
+    try:
+        root = ET.parse(CONFIG).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    return {s.findtext("host", "").strip(): s.findtext("pin").strip()
+            for s in root.iter("server") if s.findtext("pin")}
+
+
 def load_flag(name):
     try:
         return ET.parse(CONFIG).getroot().get(name) == "yes"
@@ -62,8 +73,9 @@ def load_size():
     return size if re.fullmatch(r"\d{3,5}x\d{3,5}", size) else None
 
 
-def save_servers(servers, reconnect, size, tray, two_factor):
-    body = "".join(f"  <server>\n    <host>{escape(h)}</host>\n    <user>{escape(u)}</user>\n  </server>\n"
+def save_servers(servers, pins, reconnect, size, tray, two_factor):
+    body = "".join(f"  <server>\n    <host>{escape(h)}</host>\n    <user>{escape(u)}</user>\n"
+                   + (f"    <pin>{escape(pins[h])}</pin>\n" if h in pins else "") + "  </server>\n"
                    for h, u in servers)
     attrs = ((' reconnect="yes"' if reconnect else "") + (' tray="yes"' if tray else "")
              + (' twofactor="yes"' if two_factor else "") + f' size="{size}"')
@@ -183,7 +195,7 @@ def theme(root, px):
 class App:
     def __init__(self, root):
         self.root, self.proc, self.closing, self.events, self.images = root, None, False, queue.Queue(), []
-        self.servers, self.latest, self.state = load_servers(), None, "idle"
+        self.servers, self.pins, self.latest, self.state = load_servers(), load_pins(), None, "idle"
         self.online = self.stopping = False
         self.code_win = None  # the dialog asking for the two-factor code, while it is open
         scale = float(root.tk.call("tk", "scaling")) / (96 / 72)  # 1.0 at 96 dpi
@@ -227,12 +239,20 @@ class App:
         self.combo = ttk.Combobox(card, textvariable=self.server, values=[h for h, _ in self.servers])
         self.combo.bind("<<ComboboxSelected>>",
                         lambda e: (self.user.set(dict(self.servers)[self.server.get()]), self.lookup()))
+        secret_row = ttk.Frame(card, style="Panel.TFrame")  # the password and its Show link
         self.fields = [self.combo, ttk.Entry(card, textvariable=self.user),
-                       ttk.Entry(card, textvariable=self.password, show="•")]
+                       ttk.Entry(secret_row, textvariable=self.password, show="•")]
+        self.fields[2].pack(side="left", fill="x", expand=True)
+        self.eye = ttk.Label(secret_row, text="Show", style="PanelLink.TLabel", cursor="hand2")
+        self.eye.pack(side="left", padx=(px(10), 0))
+        self.eye.bind("<Button-1>", lambda e: self.state == "idle" and self.reveal(self.fields[2].cget("show") != ""))
         for row, (label, w) in enumerate(zip(["Server", "Username", "Password"], self.fields)):
             ttk.Label(card, text=label, style="PanelMuted.TLabel").grid(row=row, column=0, sticky="w",
                                                                         padx=(0, px(12)), pady=px(3))
-            w.grid(row=row, column=1, sticky="ew", pady=px(3))
+            (secret_row if row == 2 else w).grid(row=row, column=1, sticky="ew", pady=px(3))
+        for cls in ("TEntry", "TCombobox"):  # the dialogs' fields too
+            root.bind_class(cls, "<Button-3>", self.edit_menu)
+        self.menu = tk.Menu(root, tearoff=False)
         for w in self.fields[:2]:
             w.bind("<FocusOut>", lambda e: self.lookup())
         for v in (self.server, self.user):
@@ -310,7 +330,8 @@ class App:
         self.set_state("idle", "Not connected", detail="Choose a server, enter your password and press Connect.")
         self.show_details(False)
         self.lookup()
-        root.bind("<Return>", lambda e: self.state == "idle" and self.toggle())
+        for key in ("<Return>", "<KP_Enter>"):
+            root.bind(key, lambda e: self.state == "idle" and self.toggle())
         root.protocol("WM_DELETE_WINDOW", self.quit)
         root.bind("<Unmap>", lambda e: e.widget is root and root.after(100, self.hide))
         self.poll()
@@ -345,11 +366,13 @@ class App:
                                                     AppIndicator.IndicatorCategory.APPLICATION_STATUS)
         menu = Gtk.Menu()
         self.tray_status = Gtk.MenuItem(label="", sensitive=False)
+        self.tray_action = Gtk.MenuItem(label="Connect")
+        self.tray_action.connect("activate", lambda _: self.events.put(self.tray_toggle))
         show = Gtk.MenuItem(label="Show window")
         show.connect("activate", lambda _: self.events.put(self.show))
         leave = Gtk.MenuItem(label="Quit")
         leave.connect("activate", lambda _: self.events.put(self.quit))
-        for item in (self.tray_status, show, Gtk.SeparatorMenuItem(), leave):
+        for item in (self.tray_status, self.tray_action, show, Gtk.SeparatorMenuItem(), leave):
             menu.append(item)
         menu.show_all()
         self.indicator.set_menu(menu)
@@ -372,6 +395,31 @@ class App:
     def show(self):
         self.root.deiconify()
         self.root.lift()
+
+    def reveal(self, on):
+        self.fields[2].configure(show="" if on else "•")
+        self.eye.configure(text="Hide" if on else "Show")
+
+    def edit_menu(self, e):
+        """Right click on a field: Tk gives its fields no menu of their own."""
+        w = e.widget
+        if w.instate(["disabled"]):
+            return
+        w.focus_set()
+        masked = w is self.fields[2] and w.cget("show") != ""
+        self.menu.delete(0, "end")
+        for label in ("Cut", "Copy", "Paste"):
+            self.menu.add_command(label=label, command=lambda label=label: w.event_generate(f"<<{label}>>"),
+                                  state="disabled" if masked and label != "Paste" else "normal")
+        self.menu.add_command(label="Select all", command=lambda: w.selection_range(0, "end"))
+        self.menu.tk_popup(e.x_root, e.y_root)
+
+    def tray_toggle(self):
+        if self.proc:
+            self.stop()
+        elif self.state == "idle":
+            self.show()  # the certificate, the authorization and any error appear in the window
+            self.toggle()
 
     def poll(self):  # worker threads hand callbacks to the Tk thread through this queue
         while not self.events.empty():
@@ -402,6 +450,8 @@ class App:
     def set_state(self, state, msg, style="Muted.TLabel", detail=""):
         """idle: form editable, Connect. busy: everything locked, spinner. connected: Disconnect."""
         self.state = state
+        if state != "idle":  # a password in use does not stay readable
+            self.reveal(False)
         for w in self.fields + [self.keep_box, self.reconnect_box, self.two_factor_box]:
             w.state(["!disabled"] if state == "idle" else ["disabled"])
         self.show_forget()
@@ -429,6 +479,8 @@ class App:
         self.fit()
         if AppIndicator:
             GLib.idle_add(self.tray_status.set_label, f"{msg}: {detail}" if state == "connected" else msg)
+            GLib.idle_add(self.tray_action.set_label, text)
+            GLib.idle_add(self.tray_action.set_sensitive, state != "busy")
 
     def write(self, text, tag=()):
         self.text.configure(state="normal")
@@ -460,15 +512,17 @@ class App:
         try:
             fp = fingerprint(host, port)
         except (OSError, ValueError) as e:
-            self.events.put(lambda: (self.write(f"{server}: {e}\n"), self.show_details(True),
+            self.events.put(lambda e=e: (self.write(f"{server}: {e}\n"), self.show_details(True),
                                      self.set_state("idle", "Cannot reach the server", "Error.TLabel", server)))
             return
         self.events.put(lambda: self.start(server, user, fp))
 
     def start(self, server, user, fp):
-        if not self.confirm_certificate(server, fp):
-            self.set_state("idle", "Not connected")
-            return
+        if self.pins.get(server) != fp:  # the first connection, or the certificate is not the one accepted then
+            if not self.confirm_certificate(server, fp):
+                self.set_state("idle", "Not connected")
+                return
+            self.pins[server] = fp
         host, port = split_server(server)
         cmd = [sys.executable, "-u", CLIENT, host, str(port), user, "--pin", fp, "--password-stdin"]
         if self.reconnect.get():
@@ -577,7 +631,7 @@ class App:
 
     def save(self):
         height = self.root.winfo_height() if self.log.winfo_manager() else self.open_h  # the height with details open
-        save_servers(self.servers, self.reconnect.get(), f"{self.root.winfo_width()}x{height}", self.tray.get(),
+        save_servers(self.servers, self.pins, self.reconnect.get(), f"{self.root.winfo_width()}x{height}", self.tray.get(),
                      self.two_factor.get())
 
     def close(self):
@@ -720,6 +774,11 @@ class App:
     def confirm_certificate(self, server, fp):
         px, ok = self.px, []
         win, frm = self.dialog("Check the certificate")
+        if server in self.pins:
+            ttk.Label(frm, wraplength=px(420), justify="left", style="Error.TLabel",
+                      text=f"The certificate of {server} is not the one you accepted before. Unless the certificate "
+                           "of the firewall was replaced, something between you and the firewall is answering "
+                           "in its place.").pack(anchor="w", pady=(0, px(12)))
         ttk.Label(frm, wraplength=px(420), justify="left",
                   text=f"{server} presented the certificate below. Connect only if its SHA-256 fingerprint "
                        "matches the one of your firewall's certificate.").pack(anchor="w")
@@ -767,7 +826,8 @@ class App:
         btns.pack(anchor="e", pady=(px(16), 0))
         ttk.Button(btns, text="Cancel", command=self.code_win.destroy).pack(side="left")
         ttk.Button(btns, text="Send", command=send, style="Accent.TButton").pack(side="left", padx=(px(8), 0))
-        self.code_win.bind("<Return>", lambda e: send())
+        for key in ("<Return>", "<KP_Enter>"):
+            self.code_win.bind(key, lambda e: send())
         self.modal(self.code_win, entry)
 
     def about(self):
@@ -804,6 +864,7 @@ class App:
 
         ttk.Separator(frm).pack(fill="x", pady=px(14))
         for line in ["Made by Alessandro Sgreccia (rainpwn). MIT License.",
+                     "Thanks to Massimiliano Bernini for his ideas and testing.",
                      "Icons: Lucide (lucide.dev), ISC License.",
                      "Independent project, not affiliated with or endorsed by Zyxel."]:
             ttk.Label(frm, text=line, style="Muted.TLabel").pack(anchor="w")
