@@ -71,7 +71,7 @@ If your account has two-factor authentication for VPN access, add `--two-factor`
 $ ./secuextender_gui.py
 ```
 
-`secuextender_gui.py` is a Tk window around the client. Run it as your normal user, keeping it next to `zyxel_sslvpn.py`; it starts the client as root through `pkexec`. On every connection it shows the certificate fingerprint and asks you to confirm it. Once connected you can minimize the window; it comes back if the tunnel drops.
+`secuextender_gui.py` is a Tk window around the client. Run it as your normal user, keeping it next to `zyxel_sslvpn.py`; it starts the client as root through `pkexec`. The first time you connect to a server it shows the certificate fingerprint and asks you to confirm it. The fingerprint is saved, and the window asks again, with a warning, only if the server presents a different certificate. Once connected you can minimize the window; it comes back if the tunnel drops.
 
 ![Connected, with the statistics below the form](screenshots/main.png)
 
@@ -88,11 +88,12 @@ Servers that connect successfully are saved, with the username, in `~/SecuExtend
   <server>
     <host>server.hostname:1443</host>
     <user>kevin</user>
+    <pin>3f1c...e9</pin>
   </server>
 </SecuExtender>
 ```
 
-To remember the password, check **Remember password in the keyring** under the password field (it needs `secret-tool`). After the connection succeeds, the password goes into your desktop keyring (GNOME Keyring or another Secret Service provider), one entry per server, port and username, and fills the field the next time you choose that server. **Forget saved password** removes it.
+To remember the password, check **Remember password in the keyring** under the password field (it needs `secret-tool`). After the connection succeeds, the password goes into your desktop keyring (GNOME Keyring or another Secret Service provider), one entry per server, port and username, and fills the field the next time you choose that server. **Forget saved password** removes it. **Show** next to the password field displays the password while you type it. A right click on a field opens a menu to cut, copy, paste and select all.
 
 Check **Reconnect when the tunnel drops** to start the client with `--reconnect`. The choice is saved as `reconnect="yes"` on the `<SecuExtender>` element of that file.
 
@@ -102,7 +103,7 @@ While connected, the window shows how long the tunnel has been up, the packets a
 
 **Show details** opens the client output under the form. It opens by itself when a connection fails or drops.
 
-Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
+Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status and has **Connect** and **Disconnect**. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
 
 The window opens at the width it had when you last closed it, and the details open at the height they had, saved as `size` in the same file.
 
@@ -145,7 +146,7 @@ If it works or fails on another model, please [open an issue](https://github.com
 
 ### Debian and Ubuntu
 
-Download the `.deb` from the [latest release](https://github.com/rainpwn/zyxel-secuextender-linux/releases/latest) and install it with apt, which also installs the dependencies:
+Download the `.deb` from the [latest release](https://github.com/rainpwn/zyxel-secuextender-linux/releases/latest) and install it with apt or with your desktop's package installer:
 
 ```
 sudo apt install ./zyxel-secuextender-linux_*_all.deb
@@ -182,6 +183,10 @@ The protocol was recovered by decompiling SecuExtender for interoperability with
 ## Support
 
 If this tool saved you some time, you can [buy me a coffee](https://buymeacoffee.com/rainpwn).
+
+## Thanks
+
+Massimiliano Bernini reported bugs, tested on Linux Mint and proposed the saved fingerprint, the **Show** link, the field menu, Enter on the number pad and **Connect** and **Disconnect** in the tray menu.
 
 ## License
 
