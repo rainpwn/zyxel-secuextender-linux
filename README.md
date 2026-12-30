@@ -184,7 +184,7 @@ The protocol was recovered by decompiling SecuExtender for interoperability with
 
 If this tool saved you some time, you can [buy me a coffee](https://buymeacoffee.com/rainpwn).
 
-## Thanks
+## Contributors
 
 Massimiliano Bernini reported bugs, tested on Linux Mint and proposed the saved fingerprint, the **Show** link, the field menu, Enter on the number pad and **Connect** and **Disconnect** in the tray menu.
 
