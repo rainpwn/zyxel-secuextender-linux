@@ -103,9 +103,9 @@ While connected, the window shows how long the tunnel has been up, the packets a
 
 **Show details** opens the client output under the form. It opens by itself when a connection fails or drops.
 
-Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status and has **Connect** and **Disconnect**. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
+Check **Show a tray icon and minimize to it** to put an icon in the system tray. While it is checked, minimizing the window removes it from the taskbar; **Show window** in the icon's menu, or a middle click on the icon, brings it back. The menu also shows the connection status and has **Connect** and **Disconnect**. A dot on the icon has the colour of the status: grey when not connected, blue while connecting, green when connected and red after an error. The box appears when the AppIndicator library is installed (see Requirements). GNOME has no system tray of its own: there the icon needs the AppIndicator extension (`gnome-shell-extension-appindicator` on Debian, already enabled on Ubuntu), and without it the window minimizes as usual. The choice is saved as `tray="yes"` in the same file.
 
-The window opens at the width it had when you last closed it, and the details open at the height they had, saved as `size` in the same file.
+The window opens at the width it had when you last closed it, and the details open at the height they had, saved as `size` in the same file. It is never taller than the screen. Where the tray library is installed and the desktop runs on X11, it opens in the middle of the monitor the pointer is on.
 
 ## Tested devices
 
@@ -152,7 +152,7 @@ Download the `.deb` from the [latest release](https://github.com/rainpwn/zyxel-s
 sudo apt install ./zyxel-secuextender-linux_*_all.deb
 ```
 
-It adds the `zyxel-sslvpn` and `secuextender-gui` commands and a SecuExtender for Linux entry in the applications menu. To build the package from a clone, run `./build-deb.sh` (it needs `dpkg-deb`).
+It adds the `zyxel-sslvpn` and `secuextender-gui` commands and a SecuExtender for Linux entry in the applications menu. **About** shows the command that removes the package, with a **Copy** button. To build the package from a clone, run `./build-deb.sh` (it needs `dpkg-deb`).
 
 ### Other distributions
 
@@ -186,7 +186,7 @@ If this tool saved you some time, you can [buy me a coffee](https://buymeacoffee
 
 ## Contributors
 
-Massimiliano Bernini reported bugs, tested on Linux Mint and proposed the saved fingerprint, the **Show** link, the field menu, Enter on the number pad and **Connect** and **Disconnect** in the tray menu.
+Massimiliano Bernini reported bugs, tested on Linux Mint and proposed the saved fingerprint, the **Show** link, the field menu, Enter on the number pad, **Connect** and **Disconnect** in the tray menu, the status colour on the tray icon and the uninstall command in **About**.
 
 ## License
 
