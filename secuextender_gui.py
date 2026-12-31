@@ -22,9 +22,10 @@ from zyxel_sslvpn import __version__
 
 try:  # optional, for the tray icon: python3-gi and gir1.2-ayatanaappindicator3-0.1
     import gi
+    gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
     gi.require_version("AyatanaAppIndicator3", "0.1")
-    from gi.repository import AyatanaAppIndicator3 as AppIndicator, GLib, Gtk
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator, Gdk, GLib, Gtk
 except (ImportError, ValueError):
     AppIndicator = None
 
@@ -33,6 +34,8 @@ CONFIG = os.path.expanduser("~/SecuExtender.xml")
 CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zyxel_sslvpn.py")
 REPO = "https://github.com/rainpwn/zyxel-secuextender-linux"
 COFFEE = "https://buymeacoffee.com/rainpwn"
+PACKAGE_DIR = "/usr/lib/zyxel-secuextender-linux"  # where the .deb puts this file
+UNINSTALL = "sudo apt purge --autoremove zyxel-secuextender-linux"
 KEYRING = shutil.which("secret-tool") if os.geteuid() else None  # as root it would not be the user's keyring
 C = dict(bg="#f3f4f6", surface="#ffffff", line="#d8dce2", ink="#1d2329", muted="#5b6672", off="#a3acb6",
          accent="#1565c0", accent_hover="#0f4f99", accent_off="#a7bfe0", select="#dce8f8", hover="#eceff3",
@@ -139,6 +142,29 @@ def dot(size, color):
     return img
 
 
+def badge(color):
+    """The application icon with a circle of color in its corner, for the tray."""
+    img = tk.PhotoImage(data=ICONS["app@64"])
+    for y in range(32, 64):
+        for x in range(32, 64):
+            d = (x - 47.5) ** 2 + (y - 47.5) ** 2
+            if d <= 16 ** 2:
+                img.put(color if d <= 12 ** 2 else "#ffffff", (x, y))
+    return img
+
+
+def monitor():
+    """x, y, width and height of the usable area of the monitor under the pointer. None without GTK or on
+    Wayland, where only the desktop knows where windows are."""
+    if not AppIndicator or os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    display = Gdk.Display.get_default()
+    _, x, y = display.get_default_seat().get_pointer().get_position()
+    m = display.get_monitor_at_point(x, y)
+    area, k = m.get_workarea(), m.get_scale_factor()
+    return area.x * k, area.y * k, area.width * k, area.height * k
+
+
 def theme(root, px):
     base = font.nametofont("TkDefaultFont")
     title = base.copy(); title.configure(size=int(base.cget("size") * 1.35), weight="bold")
@@ -206,7 +232,12 @@ class App:
         root.title(f"{NAME} {__version__}")
         root.configure(background=C["bg"])
         self.start_w, self.open_h = map(int, (load_size() or f"{px(620)}x{px(640)}").split("x"))
-        root.geometry(f"{self.start_w}x{self.open_h}")
+        area = monitor()
+        self.max_h = (area[3] if area else root.winfo_screenheight() - px(40)) - px(40)  # less the title bar
+        self.open_h = min(self.open_h, self.max_h)
+        root.geometry(f"{self.start_w}x{self.open_h}" + (  # centered, where the monitor is known
+            f"+{area[0] + max(area[2] - self.start_w, 0) // 2}+{area[1] + (self.max_h - self.open_h) // 2}"
+            if area else ""))
         root.iconphoto(True, tk.PhotoImage(data=ICONS["app@64"]))
 
         # status bar
@@ -361,6 +392,10 @@ class App:
         png = os.path.join(self.tmp.name, "secuextender.png")
         with open(png, "wb") as f:
             f.write(base64.b64decode(ICONS["app@64"]))
+        self.tray_icons = {}
+        for key in self.dots:  # one icon for each colour of the status dot
+            self.tray_icons[key] = os.path.join(self.tmp.name, f"secuextender-{key}.png")
+            badge(C[key]).write(self.tray_icons[key], format="png")
         self.indicator = AppIndicator.Indicator.new("secuextender-gui", png,
                                                     AppIndicator.IndicatorCategory.APPLICATION_STATUS)
         menu = Gtk.Menu()
@@ -392,6 +427,9 @@ class App:
             self.root.withdraw()
 
     def show(self):
+        if not self.root.tk.call("focus", "-displayof", "."):  # not in use: some desktops bring a minimized
+            self.root.geometry(self.root.geometry())           # window back only if it is mapped again, and
+            self.root.withdraw()                               # this keeps it where it was
         self.root.deiconify()
         self.root.lift()
 
@@ -435,7 +473,7 @@ class App:
             self.log.pack_forget()
         self.details.config(text="Hide details" if on else "Show details")
         self.root.resizable(True, on)
-        self.root.minsize(self.px(480), self.px(540) if on else 1)
+        self.root.minsize(self.px(480), min(self.px(540), self.max_h) if on else 1)
         self.fit()
 
     def width(self):
@@ -477,13 +515,14 @@ class App:
         self.root.config(cursor="watch" if state == "busy" else "")
         self.status.config(text=msg, style=style)
         self.detail.config(text=detail)
-        self.dot.config(image=self.dots["accent" if state == "busy" else
-                                        {"Online.TLabel": "ok", "Error.TLabel": "danger"}.get(style, "off")])
+        color = "accent" if state == "busy" else {"Online.TLabel": "ok", "Error.TLabel": "danger"}.get(style, "off")
+        self.dot.config(image=self.dots[color])
         self.fit()
         if AppIndicator:
             GLib.idle_add(self.tray_status.set_label, f"{msg}: {detail}" if state == "connected" else msg)
             GLib.idle_add(self.tray_action.set_label, text)
             GLib.idle_add(self.tray_action.set_sensitive, state != "busy")
+            GLib.idle_add(self.indicator.set_icon_full, self.tray_icons[color], msg)
 
     def write(self, text, tag=()):
         self.text.configure(state="normal")
@@ -621,7 +660,7 @@ class App:
         if was_online and not asked:  # the tunnel dropped while the window may be minimized: show it
             self.show_details(True)
             self.set_state("idle", "Connection lost", "Error.TLabel", "The details below say why.")
-            self.root.deiconify()
+            self.show()
         elif was_online:
             self.set_state("idle", "Disconnected")
         elif code in (126, 127) and os.geteuid():
@@ -833,6 +872,17 @@ class App:
             self.code_win.bind(key, lambda e: send())
         self.modal(self.code_win, entry)
 
+    def copy(self, text):
+        if AppIndicator:  # GTK leaves the text with the desktop's clipboard manager, so it outlives the window
+            def keep():
+                board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                board.set_text(text, -1)
+                board.store()
+            GLib.idle_add(keep)
+        else:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+
     def about(self):
         px = self.px
         win, frm = self.dialog(f"About {NAME}")
@@ -878,6 +928,15 @@ class App:
             lbl = ttk.Label(links, text=text, style="PanelLink.TLabel", cursor="hand2")
             lbl.bind("<Button-1>", lambda e, url=url: webbrowser.open(url))
             lbl.pack(side="left", padx=(0 if i == 0 else px(16), 0))
+        if os.path.dirname(CLIENT) == PACKAGE_DIR:
+            ttk.Label(frm, wraplength=px(400), justify="left", style="Muted.TLabel",
+                      text="To uninstall, run this command in a terminal. Saved servers stay in ~/SecuExtender.xml "
+                           "and saved passwords in the keyring.").pack(anchor="w", pady=(px(14), 0))
+            row = ttk.Frame(frm)
+            row.pack(fill="x", pady=(px(6), 0))
+            ttk.Label(row, text=UNINSTALL, font="TkFixedFont").pack(side="left")
+            copy = ttk.Button(row, text="Copy", command=lambda: (self.copy(UNINSTALL), copy.config(text="Copied")))
+            copy.pack(side="right", padx=(px(12), 0))
         close = ttk.Button(frm, text="Close", command=win.destroy, style="Accent.TButton")
         close.pack(anchor="e", pady=(px(16), 0))
         win.bind("<Return>", lambda e: win.destroy())
